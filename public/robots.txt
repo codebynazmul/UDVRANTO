@@ -1,0 +1,25 @@
+User-agent: Googlebot
+Allow: /
+Disallow: /admin/
+Disallow: /api/recruitment/admin/
+Disallow: /api/recruitment/resumes/
+
+User-agent: Bingbot
+Allow: /
+Disallow: /admin/
+Disallow: /api/recruitment/admin/
+Disallow: /api/recruitment/resumes/
+
+User-agent: Twitterbot
+Allow: /
+
+User-agent: facebookexternalhit
+Allow: /
+
+User-agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /api/recruitment/admin/
+Disallow: /api/recruitment/resumes/
+
+Sitemap: https://www.udvranto.com/sitemap.xml

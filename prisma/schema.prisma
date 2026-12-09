@@ -1,0 +1,290 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Post {
+  id        String   @id @default(cuid())
+  title     String
+  content   String?
+  published Boolean  @default(false)
+  authorId  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// =========================================================
+// UDVRANTO Studio — Careers & Recruitment Architecture
+// =========================================================
+
+model Department {
+  id          String        @id @default(cuid())
+  code        String        @unique
+  slug        String        @unique
+  name        String
+  description String
+  iconName    String
+  sortOrder   Int           @default(0)
+  positions   JobPosition[]
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([sortOrder])
+}
+
+model JobPosition {
+  id                       String              @id @default(cuid())
+  roleNumber               Int                 @unique
+  slug                     String              @unique
+  title                    String
+  departmentId             String
+  department               Department          @relation(fields: [departmentId], references: [id])
+  recruitmentStatus        String              @default("TALENT_POOL") // ACTIVELY_HIRING | TALENT_POOL | CLOSED
+  approvedVacancies        Int                 @default(0)
+  proposedPhase            String?             // PHASE_1 | PHASE_2 | PHASE_3 | null
+  proposedVacancies        Int                 @default(0)
+  sharedVacancyGroup       String?
+  employmentType           String?             // Full-time | Part-time | Contract | Internship | Project-based | null
+  experienceLevel          String?             // Entry-Level / Junior | Mid-Level | Senior | Open to All Levels | null
+  workArrangement          String?             // Remote | Hybrid | On-site | Flexible | null
+  shortDescription         String
+  overview                 String
+  expectedContribution     String
+  experienceRequirements   String
+  applicationDeadline      DateTime?
+  skillTagsJson            String              // JSON string[]
+  toolsAndTechJson         String              // JSON string[]
+  isPublished              Boolean             @default(true)
+  requirements             JobRequirement[]
+  screeningQuestions       ScreeningQuestion[]
+  applications             JobApplication[]
+  createdAt                DateTime            @default(now())
+  updatedAt                DateTime            @updatedAt
+
+  @@index([departmentId])
+  @@index([recruitmentStatus])
+  @@index([isPublished])
+}
+
+model JobRequirement {
+  id            String      @id @default(cuid())
+  jobPositionId String
+  jobPosition   JobPosition @relation(fields: [jobPositionId], references: [id], onDelete: Cascade)
+  category      String      // RESPONSIBILITY | TECHNICAL_SKILL | PREFERRED_QUALIFICATION
+  content       String
+  sortOrder     Int         @default(0)
+  createdAt     DateTime    @default(now())
+
+  @@index([jobPositionId, category])
+}
+
+model ScreeningQuestion {
+  id            String            @id @default(cuid())
+  jobPositionId String?
+  jobPosition   JobPosition?      @relation(fields: [jobPositionId], references: [id], onDelete: Cascade)
+  prompt        String
+  isRequired    Boolean           @default(true)
+  isDefault     Boolean           @default(false)
+  sortOrder     Int               @default(0)
+  answers       ScreeningAnswer[]
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([jobPositionId])
+}
+
+model ApplicantProfile {
+  id                    String           @id @default(cuid())
+  fullName              String
+  email                 String           @unique
+  phoneWithCountryCode  String
+  cityCountry           String
+  education             String?
+  experienceLevel       String
+  technicalSkills       String
+  currentStatus         String
+  preferredEmployment   String
+  availability          String
+  expectedCompensation  String?
+  githubUrl             String?
+  linkedinUrl           String?
+  portfolioUrl          String?
+  projectLinks          String?
+  applications          JobApplication[]
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  @@index([email])
+}
+
+model JobApplication {
+  id                      String                     @id @default(cuid())
+  referenceId             String                     @unique
+  applicantId             String
+  applicant               ApplicantProfile           @relation(fields: [applicantId], references: [id], onDelete: Cascade)
+  jobPositionId           String?
+  jobPosition             JobPosition?               @relation(fields: [jobPositionId], references: [id], onDelete: SetNull)
+  appliedPositionTitle    String
+  preferredDepartmentSlug String
+  isTalentPoolGeneral     Boolean                    @default(false)
+  areaOfExpertise         String?
+  coverLetter             String
+  weeklyHoursCommitment   String
+  pipelineStatus          String                     @default("APPLICATION_RECEIVED")
+  assignedLeadId          String?
+  assignedLeadName        String?
+  dataProcessingConsent   Boolean                    @default(true)
+  talentPoolConsent       Boolean                    @default(false)
+  isArchived              Boolean                    @default(false)
+  retentionExpiresAt      DateTime?
+  documents               ApplicationDocument[]
+  screeningAnswers        ScreeningAnswer[]
+  statusHistory           RecruitmentStatusHistory[]
+  assessments             TechnicalAssessment[]
+  interviews              InterviewRecord[]
+  hrNotes                 HrNote[]
+  createdAt               DateTime                   @default(now())
+  updatedAt               DateTime                   @updatedAt
+
+  @@index([applicantId])
+  @@index([jobPositionId])
+  @@index([pipelineStatus])
+  @@index([isArchived])
+  @@index([createdAt])
+}
+
+model ApplicationDocument {
+  id               String         @id @default(cuid())
+  applicationId    String
+  application      JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  originalFileName String
+  storedFileName   String         @unique
+  mimeType         String
+  fileSizeBytes    Int
+  sha256Checksum   String
+  storagePath      String
+  uploadedAt       DateTime       @default(now())
+
+  @@index([applicationId])
+}
+
+model ScreeningAnswer {
+  id            String             @id @default(cuid())
+  applicationId String
+  application   JobApplication     @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  questionId    String?
+  question      ScreeningQuestion? @relation(fields: [questionId], references: [id], onDelete: SetNull)
+  questionText  String
+  answerText    String
+  createdAt     DateTime           @default(now())
+
+  @@index([applicationId])
+}
+
+model RecruitmentStatusHistory {
+  id            String         @id @default(cuid())
+  applicationId String
+  application   JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  fromStatus    String?
+  toStatus      String
+  changedBy     String
+  changedByRole String
+  reason        String?
+  createdAt     DateTime       @default(now())
+
+  @@index([applicationId, createdAt])
+}
+
+model TechnicalAssessment {
+  id            String         @id @default(cuid())
+  applicationId String
+  application   JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  title         String
+  evaluatorName String
+  evaluatorRole String
+  score         String?
+  outcome       String         // PENDING | PASSED | NEEDS_REVIEW | FAILED
+  feedbackNotes String
+  submissionUrl String?
+  evaluatedAt   DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([applicationId])
+}
+
+model InterviewRecord {
+  id              String         @id @default(cuid())
+  applicationId   String
+  application     JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  stage           String         // HR_SCREENING | DEPARTMENT_LEAD_INTERVIEW | FOUNDER_REVIEW
+  scheduledAt     DateTime
+  durationMinutes Int            @default(45)
+  meetingLink     String?
+  interviewerName String
+  status          String         @default("SCHEDULED") // SCHEDULED | COMPLETED | CANCELLED | RESCHEDULED
+  summaryNotes    String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([applicationId, scheduledAt])
+}
+
+model HrNote {
+  id            String         @id @default(cuid())
+  applicationId String
+  application   JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  authorName    String
+  authorRole    String
+  content       String
+  isPrivate     Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+
+  @@index([applicationId, createdAt])
+}
+
+model AdminUser {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  name           String
+  role           String   // FOUNDER | HR_ADMIN | DEPARTMENT_LEAD
+  departmentSlug String?
+  passwordHash   String
+  passwordSalt   String
+  isActive       Boolean  @default(true)
+  lastLoginAt    DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([role])
+}
+
+model RecruitmentAuditLog {
+  id          String   @id @default(cuid())
+  actorEmail  String
+  actorName   String
+  actorRole   String
+  action      String
+  entityType  String
+  entityId    String
+  summary     String
+  metadataJson String?
+  createdAt   DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}

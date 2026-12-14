@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { APPS_SITE_URL } from "@/data/apps";
 
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
@@ -19,7 +20,7 @@ export async function generateMetadata({
   params,
 }: CareerRolePageProps): Promise<Metadata> {
   const { slug } = await params;
-  const job = getPublicJobBySlug(slug);
+  const job = await getPublicJobBySlug(slug);
 
   if (!job) {
     return {
@@ -29,7 +30,7 @@ export async function generateMetadata({
   }
 
   const pageTitle = `${job.title} — ${job.departmentName} | Careers at UDVRANTO Studio`;
-  const canonicalUrl = `https://www.udvranto.com/careers/${job.slug}`;
+  const canonicalUrl = `${APPS_SITE_URL}/careers/${job.slug}`;
 
   return {
     title: {
@@ -67,13 +68,13 @@ export default async function CareerRoleDetailPage({
   params,
 }: CareerRolePageProps) {
   const { slug } = await params;
-  const job = getPublicJobBySlug(slug);
+  const job = await getPublicJobBySlug(slug);
 
   if (!job) {
     notFound();
   }
 
-  const payload = getPublicCareersPayload();
+  const payload = await getPublicCareersPayload();
   const relatedRoles = payload.positions
     .filter(
       (p) => p.departmentSlug === job.departmentSlug && p.slug !== job.slug
@@ -93,7 +94,7 @@ export default async function CareerRoleDetailPage({
         )} Required Skills: ${job.technicalSkills.join(" ")}`,
         datePosted: job.updatedAt.slice(0, 10),
         ...(job.applicationDeadline
-          ? { validThrough: job.applicationDeadline }
+          ? { validThrough: `${job.applicationDeadline}T23:59:59+06:00` }
           : {}),
         ...(job.employmentType ? { employmentType: job.employmentType } : {}),
         hiringOrganization: {
@@ -104,7 +105,7 @@ export default async function CareerRoleDetailPage({
         },
         totalJobOpenings: job.approvedVacancies,
         directApply: true,
-        url: `https://www.udvranto.com/careers/${job.slug}`,
+        url: `${APPS_SITE_URL}/careers/${job.slug}`,
       }
     : null;
 
@@ -114,7 +115,7 @@ export default async function CareerRoleDetailPage({
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{
-            __html: JSON.stringify(jobPostingJsonLd),
+            __html: JSON.stringify(jobPostingJsonLd).replace(/</g, "\\u003c"),
           }}
         />
       )}

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -15,7 +15,6 @@ import {
   FileText,
   Filter,
   Kanban,
-  KeyRound,
   Layers,
   Loader2,
   Lock,
@@ -83,7 +82,14 @@ interface OverviewPayload {
   departments: StoredDepartment[];
   positions: StoredJobPosition[];
   proposedPhases: typeof PROPOSED_RECRUITMENT_PHASES;
-  applications: StoredApplication[];
+  applications: Pick<StoredApplication,
+    "id" | "referenceId" | "fullName" | "email" | "cityCountry" |
+    "appliedPositionTitle" | "preferredDepartmentName" | "experienceLevel" |
+    "preferredEmployment" | "pipelineStatus" | "assignedLeadName" | "createdAt" | "technicalSkills"
+  >[];
+  page: number;
+  pageCount: number;
+  matchedApplications: number;
   adminUsers: AdminUserSummary[];
   auditLogs: StoredAuditLog[];
 }
@@ -91,11 +97,8 @@ interface OverviewPayload {
 export function RecruitmentAdminClient() {
   // In-memory session token (never persisted to localStorage/sessionStorage per security rules)
   const [bearerToken, setBearerToken] = useState<string | null>(null);
-  const [authChecking, setAuthChecking] = useState(true);
-  const [requiresFirstRunSetup, setRequiresFirstRunSetup] = useState(false);
 
   // Auth form fields
-  const [authName, setAuthName] = useState("UDVRANTO Founder");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
@@ -118,11 +121,12 @@ export function RecruitmentAdminClient() {
   const [appSearch, setAppSearch] = useState("");
   const [appDeptFilter, setAppDeptFilter] = useState("ALL");
   const [appStatusFilter, setAppStatusFilter] = useState("ALL");
-  const [appRoleFilter, setAppRoleFilter] = useState("ALL");
+  const [appPage, setAppPage] = useState(1);
   const [showArchived, setShowArchived] = useState(false);
 
   // Selected candidate drawer
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
+  const [selectedDetails, setSelectedDetails] = useState<StoredApplication | null>(null);
   const [statusReason, setStatusReason] = useState("");
   const [notifyCandidateOnStatus, setNotifyCandidateOnStatus] = useState(false);
   const [newHrNote, setNewHrNote] = useState("");
@@ -152,7 +156,7 @@ export function RecruitmentAdminClient() {
   const [creatingNewJob, setCreatingNewJob] = useState(false);
   const [jobFormTitle, setJobFormTitle] = useState("");
   const [jobFormDeptSlug, setJobFormDeptSlug] = useState(
-    "software-web-engineering"
+    "software-engineering"
   );
   const [jobFormStatus, setJobFormStatus] =
     useState<RecruitmentStatus>("TALENT_POOL");
@@ -176,75 +180,96 @@ export function RecruitmentAdminClient() {
   const [newAdminPassword, setNewAdminPassword] = useState("");
   const [newAdminRole, setNewAdminRole] = useState<AdminRole>("HR_ADMIN");
   const [newAdminDeptSlug, setNewAdminDeptSlug] = useState(
-    "software-web-engineering"
+    "software-engineering"
   );
   const [busyAction, setBusyAction] = useState(false);
 
-  // Check initial auth status
-  useEffect(() => {
-    let mounted = true;
-    async function checkStatus() {
-      try {
-        const res = await fetch("/api/recruitment/admin/auth");
-        const data = await res.json();
-        if (mounted && data.ok) {
-          setRequiresFirstRunSetup(Boolean(data.requiresFirstRunSetup));
-        }
-      } catch {
-        // ignore
-      } finally {
-        if (mounted) setAuthChecking(false);
-      }
-    }
-    checkStatus();
-    return () => {
-      mounted = false;
-    };
-  }, []);
+  const overviewRequest = useRef(0);
+  const searchParams = new URLSearchParams({ page: String(appPage) });
+  if (activeTab === "applications") {
+    searchParams.set("q", appSearch);
+    searchParams.set("archived", String(showArchived));
+    if (appDeptFilter !== "ALL") searchParams.set("department", appDeptFilter);
+    if (appStatusFilter !== "ALL") searchParams.set("status", appStatusFilter);
+  }
+  const overviewQuery = searchParams.toString();
 
   const fetchOverview = useCallback(async (token: string) => {
+    const requestId = ++overviewRequest.current;
     setLoadingOverview(true);
     try {
-      const res = await fetch("/api/recruitment/admin/overview", {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+      const res = await fetch(`/api/recruitment/admin/overview?${overviewQuery}`, {
+        headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
+      if (requestId !== overviewRequest.current) return;
       if (!res.ok || !data.ok) {
         if (res.status === 401) {
           setBearerToken(null);
           setOverview(null);
+          setSelectedAppId(null);
         }
         throw new Error(data.error || "Failed to load recruitment dashboard.");
       }
       setOverview(data);
     } catch (err) {
+      if (requestId !== overviewRequest.current) return;
       setBannerNotice({
         type: "error",
-        text:
-          err instanceof Error
-            ? err.message
-            : "Could not load recruitment dashboard data.",
+        text: err instanceof Error ? err.message : "Could not load recruitment dashboard data.",
       });
     } finally {
-      setLoadingOverview(false);
+      if (requestId === overviewRequest.current) setLoadingOverview(false);
     }
-  }, []);
+  }, [overviewQuery]);
+
+  useEffect(() => {
+    if (!bearerToken) return;
+    const timer = window.setTimeout(() => { void fetchOverview(bearerToken); }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      overviewRequest.current++;
+    };
+  }, [bearerToken, fetchOverview]);
+
+  useEffect(() => {
+    if (!bearerToken || !selectedAppId) return;
+    const controller = new AbortController();
+    const url = `/api/recruitment/admin/applications?${new URLSearchParams({ id: selectedAppId })}`;
+    async function loadApplication() {
+      try {
+        const res = await fetch(url, {
+          headers: { Authorization: `Bearer ${bearerToken}` },
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "Could not load candidate profile.");
+        if (!controller.signal.aborted) setSelectedDetails(data.application);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setSelectedAppId(null);
+        setBannerNotice({
+          type: "error",
+          text: err instanceof Error ? err.message : "Could not load candidate profile.",
+        });
+      }
+    }
+    void loadApplication();
+    return () => controller.abort();
+  }, [bearerToken, selectedAppId]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    setBannerNotice(null);
     setAuthLoading(true);
 
     try {
-      const action = requiresFirstRunSetup ? "claim" : "login";
       const res = await fetch("/api/recruitment/admin/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action,
-          name: authName.trim(),
+          action: "login",
           email: authEmail.trim(),
           password: authPassword,
         }),
@@ -254,10 +279,8 @@ export function RecruitmentAdminClient() {
         throw new Error(data.error || "Authentication failed.");
       }
 
-      setRequiresFirstRunSetup(false);
       setBearerToken(data.token);
       setAuthPassword("");
-      await fetchOverview(data.token);
     } catch (err) {
       setAuthError(
         err instanceof Error ? err.message : "Authentication error."
@@ -282,66 +305,19 @@ export function RecruitmentAdminClient() {
         // ignore
       }
     }
+    overviewRequest.current++;
     setBearerToken(null);
     setOverview(null);
     setSelectedAppId(null);
+    setSelectedDetails(null);
   };
 
-  const selectedApplication = useMemo(() => {
-    if (!overview || !selectedAppId) return null;
-    return overview.applications.find((a) => a.id === selectedAppId) || null;
-  }, [overview, selectedAppId]);
+  const selectedApplication = selectedDetails?.id === selectedAppId ? selectedDetails : null;
 
-  const filteredApplications = useMemo(() => {
-    if (!overview) return [];
-    const q = appSearch.trim().toLowerCase();
-    return overview.applications.filter((app) => {
-      if (!showArchived && app.isArchived) return false;
-      if (showArchived && !app.isArchived) return false;
-
-      if (
-        appDeptFilter !== "ALL" &&
-        app.preferredDepartmentSlug !== appDeptFilter
-      ) {
-        return false;
-      }
-      if (
-        appStatusFilter !== "ALL" &&
-        app.pipelineStatus !== (appStatusFilter as PipelineStatus)
-      ) {
-        return false;
-      }
-      if (appRoleFilter !== "ALL") {
-        if (appRoleFilter === "GENERAL_TALENT_POOL") {
-          if (!app.isTalentPoolGeneral) return false;
-        } else if (app.jobSlug !== appRoleFilter) {
-          return false;
-        }
-      }
-
-      if (!q) return true;
-      const haystack = [
-        app.referenceId,
-        app.fullName,
-        app.email,
-        app.phoneWithCountryCode,
-        app.appliedPositionTitle,
-        app.preferredDepartmentName,
-        app.technicalSkills,
-        app.cityCountry,
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(q);
-    });
-  }, [
-    overview,
-    appSearch,
-    appDeptFilter,
-    appStatusFilter,
-    appRoleFilter,
-    showArchived,
-  ]);
+  const openApplication = (id: string) => {
+    setSelectedDetails(null);
+    setSelectedAppId(id);
+  };
 
   const handleDownloadResume = async (
     documentId: string,
@@ -411,7 +387,7 @@ export function RecruitmentAdminClient() {
     payload: Record<string, unknown>,
     successMessage: string
   ) => {
-    if (!bearerToken) return;
+    if (!bearerToken) return false;
     setBusyAction(true);
     setBannerNotice(null);
     try {
@@ -427,13 +403,30 @@ export function RecruitmentAdminClient() {
       if (!res.ok || !data.ok) {
         throw new Error(data.error || "Operation failed.");
       }
-      setBannerNotice({ type: "success", text: successMessage });
-      await fetchOverview(bearerToken);
+      if (data.emailResult && !data.emailResult.delivered) {
+        setBannerNotice({
+          type: "error",
+          text: payload.action === "send_interview_invite"
+            ? "The invitation could not be sent. Try again once email delivery is available."
+            : "Changes saved. The candidate email could not be sent.",
+        });
+      } else {
+        setBannerNotice({ type: "success", text: successMessage });
+      }
+      if (data.deletedId) {
+        setSelectedAppId(null);
+        setSelectedDetails(null);
+      } else if (data.application) {
+        setSelectedDetails((current) => current?.id === data.application.id ? data.application : current);
+      }
+      if (payload.action !== "send_interview_invite") await fetchOverview(bearerToken);
+      return true;
     } catch (err) {
       setBannerNotice({
         type: "error",
         text: err instanceof Error ? err.message : "Action failed.",
       });
+      return false;
     } finally {
       setBusyAction(false);
     }
@@ -465,7 +458,7 @@ export function RecruitmentAdminClient() {
     setCreatingNewJob(true);
     setJobFormTitle("");
     setJobFormDeptSlug(
-      overview?.departments[0]?.slug || "software-web-engineering"
+      overview?.departments[0]?.slug || "software-engineering"
     );
     setJobFormStatus("TALENT_POOL");
     setJobFormVacancies(0);
@@ -685,15 +678,8 @@ export function RecruitmentAdminClient() {
   // =========================================================
   // RENDER: LOADING OR AUTHENTICATION SCREEN
   // =========================================================
-  if (authChecking) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#050810] text-slate-200">
-        <div className="flex items-center gap-3 text-sm">
-          <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
-          <span>Initializing UDVRANTO Recruitment Security...</span>
-        </div>
-      </div>
-    );
+  if (bearerToken && !overview && !bannerNotice) {
+    return <div role="status" className="grid min-h-screen place-items-center bg-[#050810] text-slate-200">Loading recruitment dashboard…</div>;
   }
 
   if (!bearerToken || !overview) {
@@ -709,50 +695,29 @@ export function RecruitmentAdminClient() {
                 UDVRANTO STUDIO · HR PORTAL
               </div>
               <h1 className="text-xl font-extrabold text-white">
-                {requiresFirstRunSetup
-                  ? "Initialize Founder Admin"
-                  : "Recruitment Admin Sign-In"}
+                Recruitment Admin Sign-In
               </h1>
             </div>
           </div>
 
           <p className="mt-4 text-xs leading-relaxed text-slate-400">
-            {requiresFirstRunSetup
-              ? "No administrator password is set in RECRUITMENT_ADMIN_PASSWORD and no Founder account has been claimed yet. Create your scrypt-encrypted Founder / Super Admin credentials below to unlock the Recruitment Portal."
-              : "Sign in with your Founder, HR Admin, or Department Lead credentials to manage vacancies, evaluate candidates, and download private resumes."}
+            Sign in to manage vacancies, evaluate candidates, and download private resumes.
           </p>
 
-          {authError && (
+          {(authError || bannerNotice?.type === "error") && (
             <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-200">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <span>{authError}</span>
+              <span>{authError || bannerNotice?.text}</span>
             </div>
           )}
 
           <form onSubmit={handleAuthSubmit} className="mt-6 space-y-4">
-            {requiresFirstRunSetup && (
-              <div>
-                <label className="block text-xs font-medium text-slate-300">
-                  Founder Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={authName}
-                  onChange={(e) => setAuthName(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#050810] px-3.5 py-2.5 text-sm text-white focus:border-sky-400 focus:outline-none"
-                />
-              </div>
-            )}
-
             <div>
               <label className="block text-xs font-medium text-slate-300">
-                Administrator Email{" "}
-                {requiresFirstRunSetup ? "*" : "(Optional if using ENV password)"}
+                Administrator Email (optional for the deployment Founder)
               </label>
               <input
                 type="email"
-                required={requiresFirstRunSetup}
                 value={authEmail}
                 onChange={(e) => setAuthEmail(e.target.value)}
                 placeholder="founder@udvranto.com"
@@ -762,14 +727,11 @@ export function RecruitmentAdminClient() {
 
             <div>
               <label className="block text-xs font-medium text-slate-300">
-                {requiresFirstRunSetup
-                  ? "Create Administrator Password (min 8 chars) *"
-                  : "Administrator Password *"}
+                Administrator Password *
               </label>
               <input
                 type="password"
                 required
-                minLength={requiresFirstRunSetup ? 8 : 1}
                 value={authPassword}
                 onChange={(e) => setAuthPassword(e.target.value)}
                 placeholder="••••••••••••"
@@ -786,11 +748,6 @@ export function RecruitmentAdminClient() {
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>Authenticating...</span>
-                </>
-              ) : requiresFirstRunSetup ? (
-                <>
-                  <KeyRound className="h-4 w-4" />
-                  <span>Claim Founder Account &amp; Enter Dashboard</span>
                 </>
               ) : (
                 <>
@@ -983,7 +940,7 @@ export function RecruitmentAdminClient() {
         <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-4">
           <button
             type="button"
-            onClick={() => setActiveTab("applications")}
+            onClick={() => { setActiveTab("applications"); setAppPage(1); }}
             className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition whitespace-nowrap shrink-0 ${
               activeTab === "applications"
                 ? "bg-sky-500 text-slate-950"
@@ -991,12 +948,12 @@ export function RecruitmentAdminClient() {
             }`}
           >
             <Users className="h-4 w-4" />
-            <span>Candidate Applications ({overview.applications.length})</span>
+            <span>Candidate Applications ({overview.stats.totalApplications})</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setActiveTab("pipeline")}
+            onClick={() => { setActiveTab("pipeline"); setAppPage(1); }}
             className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition whitespace-nowrap shrink-0 ${
               activeTab === "pipeline"
                 ? "bg-sky-500 text-slate-950"
@@ -1063,7 +1020,7 @@ export function RecruitmentAdminClient() {
                   <input
                     type="text"
                     value={appSearch}
-                    onChange={(e) => setAppSearch(e.target.value)}
+                    onChange={(e) => { setAppSearch(e.target.value); setAppPage(1); }}
                     placeholder="Search name, email, Reference ID, skill..."
                     className="w-full rounded-xl border border-white/10 bg-[#050810] pl-10 pr-4 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
                   />
@@ -1072,7 +1029,7 @@ export function RecruitmentAdminClient() {
                 <div className="md:col-span-3">
                   <select
                     value={appDeptFilter}
-                    onChange={(e) => setAppDeptFilter(e.target.value)}
+                    onChange={(e) => { setAppDeptFilter(e.target.value); setAppPage(1); }}
                     className="w-full rounded-xl border border-white/10 bg-[#050810] px-3 py-2 text-xs text-white"
                   >
                     <option value="ALL">All Departments</option>
@@ -1087,7 +1044,7 @@ export function RecruitmentAdminClient() {
                 <div className="md:col-span-3">
                   <select
                     value={appStatusFilter}
-                    onChange={(e) => setAppStatusFilter(e.target.value)}
+                    onChange={(e) => { setAppStatusFilter(e.target.value); setAppPage(1); }}
                     className="w-full rounded-xl border border-white/10 bg-[#050810] px-3 py-2 text-xs text-white"
                   >
                     <option value="ALL">All 10 Pipeline Stages</option>
@@ -1102,7 +1059,7 @@ export function RecruitmentAdminClient() {
                 <div className="md:col-span-2 flex items-center justify-end">
                   <button
                     type="button"
-                    onClick={() => setShowArchived((v) => !v)}
+                    onClick={() => { setShowArchived((v) => !v); setAppPage(1); }}
                     className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
                       showArchived
                         ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
@@ -1120,7 +1077,7 @@ export function RecruitmentAdminClient() {
               </div>
             </div>
 
-            {filteredApplications.length === 0 ? (
+            {overview.applications.length === 0 ? (
               <div className="rounded-2xl border border-white/10 bg-[#0b0f19] p-12 text-center">
                 <Users className="mx-auto h-10 w-10 text-slate-500" />
                 <h3 className="mt-3 text-base font-bold text-white">
@@ -1147,7 +1104,7 @@ export function RecruitmentAdminClient() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10">
-                    {filteredApplications.map((app) => {
+                    {overview.applications.map((app) => {
                       const stageMeta = PIPELINE_STAGES.find(
                         (s) => s.id === app.pipelineStatus
                       );
@@ -1198,7 +1155,7 @@ export function RecruitmentAdminClient() {
                           <td className="px-4 py-3.5 text-right whitespace-nowrap">
                             <button
                               type="button"
-                              onClick={() => setSelectedAppId(app.id)}
+                              onClick={() => openApplication(app.id)}
                               className="rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/25"
                             >
                               Inspect Profile
@@ -1222,7 +1179,7 @@ export function RecruitmentAdminClient() {
             <div className="flex gap-4 min-w-max">
               {PIPELINE_STAGES.map((stage) => {
                 const stageApps = overview.applications.filter(
-                  (a) => !a.isArchived && a.pipelineStatus === stage.id
+                  (a) => a.pipelineStatus === stage.id
                 );
                 return (
                   <div
@@ -1241,7 +1198,7 @@ export function RecruitmentAdminClient() {
                     <div className="mt-3 space-y-3 max-h-[540px] overflow-y-auto pr-1">
                       {stageApps.length === 0 ? (
                         <div className="py-8 text-center text-xs text-slate-500">
-                          No candidates in this stage
+                          No candidates in this stage on this page
                         </div>
                       ) : (
                         stageApps.map((app) => (
@@ -1267,7 +1224,7 @@ export function RecruitmentAdminClient() {
                             <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-2.5">
                               <button
                                 type="button"
-                                onClick={() => setSelectedAppId(app.id)}
+                                onClick={() => openApplication(app.id)}
                                 className="text-xs font-semibold text-sky-400 hover:text-sky-300"
                               >
                                 Open Profile →
@@ -1282,6 +1239,20 @@ export function RecruitmentAdminClient() {
               })}
             </div>
           </section>
+        )}
+
+        {(activeTab === "applications" || activeTab === "pipeline") && (
+          <nav aria-label="Candidate pages" className="flex items-center justify-between gap-4 text-xs">
+            <button type="button" disabled={loadingOverview || overview.page <= 1}
+              onClick={() => setAppPage(overview.page - 1)} className="rounded-lg border border-white/15 px-3 py-2 disabled:opacity-40">
+              Previous
+            </button>
+            <span aria-live="polite">Page {overview.page} of {overview.pageCount} · {overview.matchedApplications} candidates</span>
+            <button type="button" disabled={loadingOverview || overview.page >= overview.pageCount}
+              onClick={() => setAppPage(overview.page + 1)} className="rounded-lg border border-white/15 px-3 py-2 disabled:opacity-40">
+              Next
+            </button>
+          </nav>
         )}
 
         {/* =========================================================
@@ -1696,6 +1667,11 @@ export function RecruitmentAdminClient() {
       {/* =========================================================
           CANDIDATE PROFILE INSPECTOR DRAWER
       ========================================================= */}
+      {selectedAppId && !selectedApplication && (
+        <p role="status" className="fixed bottom-6 left-6 rounded-lg border border-white/15 bg-[#0b0f19] px-4 py-3 text-sm">
+          Loading candidate profile…
+        </p>
+      )}
       {selectedApplication && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-sm"
@@ -2123,19 +2099,27 @@ export function RecruitmentAdminClient() {
                     <option value="FOUNDER_REVIEW">Founder Review</option>
                   </select>
                   <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="datetime-local"
-                      value={intDateTime}
-                      onChange={(e) => setIntDateTime(e.target.value)}
-                      className="rounded-xl border border-white/10 bg-[#0b0f19] px-3 py-2 text-xs text-white"
-                    />
-                    <input
-                      type="number"
-                      value={intDuration}
-                      onChange={(e) => setIntDuration(e.target.value)}
-                      placeholder="Minutes (45)"
-                      className="rounded-xl border border-white/10 bg-[#0b0f19] px-3 py-2 text-xs text-white"
-                    />
+                    <label className="text-xs text-slate-300">
+                      Date and time (your local time)
+                      <input
+                        type="datetime-local"
+                        value={intDateTime}
+                        onChange={(e) => setIntDateTime(e.target.value)}
+                        className="mt-1 block w-full rounded-xl border border-white/10 bg-[#0b0f19] px-3 py-2 text-xs text-white"
+                      />
+                    </label>
+                    <label className="text-xs text-slate-300">
+                      Duration (15–240 minutes)
+                      <input
+                        type="number"
+                        min={15}
+                        max={240}
+                        step={1}
+                        value={intDuration}
+                        onChange={(e) => setIntDuration(e.target.value)}
+                        className="mt-1 block w-full rounded-xl border border-white/10 bg-[#0b0f19] px-3 py-2 text-xs text-white"
+                      />
+                    </label>
                   </div>
                   <input
                     type="text"
@@ -2163,13 +2147,13 @@ export function RecruitmentAdminClient() {
                   <button
                     type="button"
                     disabled={busyAction || !intDateTime}
-                    onClick={() => {
-                      performApplicationAction(
+                    onClick={async () => {
+                      const saved = await performApplicationAction(
                         {
                           action: "schedule_interview",
                           applicationId: selectedApplication.id,
                           stage: intStage,
-                          scheduledAt: intDateTime,
+                          scheduledAt: new Date(intDateTime).toISOString(),
                           durationMinutes: Number(intDuration || 45),
                           meetingLink: intMeetingLink,
                           interviewerName:
@@ -2179,9 +2163,11 @@ export function RecruitmentAdminClient() {
                         },
                         "Scheduled candidate interview."
                       );
-                      setIntDateTime("");
-                      setIntMeetingLink("");
-                      setIntNotes("");
+                      if (saved) {
+                        setIntDateTime("");
+                        setIntMeetingLink("");
+                        setIntNotes("");
+                      }
                     }}
                     className="w-full rounded-xl bg-sky-500/20 px-3 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/30 disabled:opacity-50"
                   >
@@ -2189,6 +2175,12 @@ export function RecruitmentAdminClient() {
                   </button>
                 </div>
               </div>
+
+              {bannerNotice && (
+                <p role="status" className={bannerNotice.type === "error" ? "text-sm text-rose-300" : "text-sm text-emerald-300"}>
+                  {bannerNotice.text}
+                </p>
+              )}
 
               {/* 5. Internal HR Notes & Timeline */}
               <div className="rounded-2xl border border-white/10 bg-[#050810] p-5 space-y-4">
@@ -2290,6 +2282,20 @@ export function RecruitmentAdminClient() {
                           Interviewer: {iv.interviewerName}{" "}
                           {iv.meetingLink ? `· ${iv.meetingLink}` : ""}
                         </div>
+                        {iv.status === "SCHEDULED" && (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => performApplicationAction({
+                              action: "send_interview_invite",
+                              applicationId: selectedApplication.id,
+                              interviewId: iv.id,
+                            }, "Interview invitation sent.")}
+                            className="mt-2 rounded border border-sky-500/35 px-2 py-1 text-sky-300 disabled:opacity-50"
+                          >
+                            Send invitation
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -2449,7 +2455,7 @@ export function RecruitmentAdminClient() {
 
                 <div>
                   <label className="block font-medium text-slate-300">
-                    Application Deadline (YYYY-MM-DD, Optional)
+                    Application Deadline (Dhaka time, optional)
                   </label>
                   <input
                     type="date"

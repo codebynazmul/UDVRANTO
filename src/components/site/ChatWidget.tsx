@@ -35,7 +35,7 @@ export default function ChatWidget() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: next }),
+        body: JSON.stringify({ messages: next.slice(-10) }),
       });
       if (!res.ok || !res.body) throw new Error("Request failed");
 
@@ -90,7 +90,8 @@ export default function ChatWidget() {
           </div>
           <div className="flex gap-2 border-t p-2">
             <Input
-              value={input}
+              maxLength={2000}
+        value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && send()}
               placeholder="Type a message…"

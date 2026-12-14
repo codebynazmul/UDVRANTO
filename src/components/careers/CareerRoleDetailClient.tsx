@@ -113,7 +113,7 @@ export function CareerRoleDetailClient({
               {job.applicationDeadline && (
                 <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-amber-200 tabular-nums">
                   <Clock className="h-3.5 w-3.5 text-amber-400" />
-                  <span>Deadline: {job.applicationDeadline}</span>
+                  <span>Deadline: {job.applicationDeadline} (Dhaka time)</span>
                 </div>
               )}
             </div>

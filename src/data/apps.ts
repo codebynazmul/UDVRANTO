@@ -30,25 +30,12 @@ export const APPS: AppItem[] = [
     tagline: "Free high-quality 4K aesthetic wallpapers for Android.",
     description:
       "4K Aesthetic Walls is a free Android wallpaper app built by UDVRANTO, featuring high-quality 4K aesthetic wallpapers. Personalize your home screen and lock screen with crisp artwork crafted for modern Android displays.",
-    status: "live",
-    playStoreUrl: "TODO: confirm",
+    status: "coming-soon",
+    playStoreUrl: null,
     icon: "/assets/aistudio/4k-aesthetic-walls-logo.jpg",
     screenshots: [],
     category: "Personalization",
-    features: [
-      {
-        title: "TODO: confirm",
-        text: "TODO: confirm",
-      },
-      {
-        title: "TODO: confirm",
-        text: "TODO: confirm",
-      },
-      {
-        title: "TODO: confirm",
-        text: "TODO: confirm",
-      },
-    ],
+    features: [],
     platform: "Android",
     privacyUrl: `${PRIVACY_BASE_URL}/4k-aesthetic-walls`,
   },
@@ -150,12 +137,16 @@ export function isTodoValue(value: string | null | undefined): boolean {
 }
 
 export function hasValidPlayStoreUrl(app: AppItem): boolean {
-  return (
-    app.status === "live" &&
-    typeof app.playStoreUrl === "string" &&
-    app.playStoreUrl.startsWith("https://") &&
-    !isTodoValue(app.playStoreUrl)
-  );
+  if (app.status !== "live" || !app.playStoreUrl || isTodoValue(app.playStoreUrl)) return false;
+  try {
+    const url = new URL(app.playStoreUrl);
+    return url.origin === "https://play.google.com" &&
+      !url.username && !url.password &&
+      url.pathname === "/store/apps/details" &&
+      /^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(url.searchParams.get("id") ?? "");
+  } catch {
+    return false;
+  }
 }
 
 export function hasValidIcon(app: AppItem): boolean {
@@ -163,7 +154,8 @@ export function hasValidIcon(app: AppItem): boolean {
     typeof app.icon === "string" &&
     app.icon.length > 0 &&
     !isTodoValue(app.icon) &&
-    (app.icon.startsWith("/") || app.icon.startsWith("https://"))
+    /^\/(?:[\w.-]+\/)*[\w.-]+$/.test(app.icon) &&
+    !app.icon.split("/").some((segment) => segment === "." || segment === "..")
   );
 }
 

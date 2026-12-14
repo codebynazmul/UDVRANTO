@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import { isValidDeadline } from "@/lib/recruitment-deadline";
 
 import type { ProposedPhaseId, RecruitmentStatus } from "@/data/careers-seed";
 import {
@@ -30,7 +31,7 @@ function slugifyTitle(title: string): string {
 }
 
 export async function POST(request: Request) {
-  const session = verifyAdminSessionFromRequest(request);
+  const session = await verifyAdminSessionFromRequest(request);
   if (!session) {
     return NextResponse.json(
       { ok: false, error: "Unauthorized." },
@@ -52,6 +53,16 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const action = String(body.action || "").trim();
+
+    const deadline = body.applicationDeadline;
+    if ((action === "create_job" || action === "update_job") &&
+      deadline != null &&
+      (typeof deadline !== "string" || (deadline.trim() && !isValidDeadline(deadline.trim())))) {
+      return NextResponse.json(
+        { ok: false, error: "Enter a valid application deadline (YYYY-MM-DD)." },
+        { status: 400 },
+      );
+    }
 
     if (action === "toggle_phase") {
       if (session.role !== "FOUNDER") {
@@ -78,7 +89,7 @@ export async function POST(request: Request) {
         );
       }
 
-      const updatedPositions = activateProposedPhase(phaseId, mode, {
+      const updatedPositions = await activateProposedPhase(phaseId, mode, {
         email: session.email,
         name: session.name,
         role: session.role,
@@ -102,16 +113,16 @@ export async function POST(request: Request) {
         );
       }
 
-      const db = readRecruitmentDb();
+      const db = await readRecruitmentDb();
       const now = new Date().toISOString();
       for (const pos of db.positions) {
         pos.recruitmentStatus = "TALENT_POOL";
         pos.approvedVacancies = 0;
         pos.updatedAt = now;
       }
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -126,7 +137,7 @@ export async function POST(request: Request) {
 
     if (action === "update_job") {
       const slug = String(body.slug || "").trim();
-      const db = readRecruitmentDb();
+      const db = await readRecruitmentDb();
       const job = db.positions.find((p) => p.slug === slug);
 
       if (!job) {
@@ -230,9 +241,9 @@ export async function POST(request: Request) {
       }
 
       job.updatedAt = new Date().toISOString();
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -262,7 +273,7 @@ export async function POST(request: Request) {
         );
       }
 
-      const db = readRecruitmentDb();
+      const db = await readRecruitmentDb();
       const dept = db.departments.find((d) => d.slug === departmentSlug);
       if (!dept) {
         return NextResponse.json(
@@ -371,9 +382,9 @@ export async function POST(request: Request) {
       };
 
       db.positions.push(newJob);
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,

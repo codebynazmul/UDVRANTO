@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { PROPOSED_RECRUITMENT_PHASES } from "@/data/careers-seed";
 import {
   calculateActiveVacanciesCount,
+  canAccessApplication,
   readRecruitmentDb,
   verifyAdminSessionFromRequest,
 } from "@/lib/recruitment-store";
@@ -11,7 +12,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const session = verifyAdminSessionFromRequest(request);
+  const session = await verifyAdminSessionFromRequest(request);
   if (!session) {
     return NextResponse.json(
       { ok: false, error: "Unauthorized. Please sign in to Recruitment Admin." },
@@ -19,18 +20,42 @@ export async function GET(request: Request) {
     );
   }
 
-  const db = readRecruitmentDb();
+  const db = await readRecruitmentDb();
 
-  // RBAC: Department Leads only view applications in their department or assigned to them
-  const visibleApplications =
-    session.role === "DEPARTMENT_LEAD"
-      ? db.applications.filter(
-          (app) =>
-            app.assignedLeadId === session.userId ||
-            (session.departmentSlug &&
-              app.preferredDepartmentSlug === session.departmentSlug)
-        )
-      : db.applications;
+  const visibleApplications = db.applications.filter((application) => canAccessApplication(session, application));
+  const params = new URL(request.url).searchParams;
+  const search = (params.get("q") ?? "").trim().toLowerCase().slice(0, 160);
+  const department = params.get("department");
+  const status = params.get("status");
+  const archived = params.get("archived") === "true";
+  const pageSize = 25;
+  const matches = visibleApplications.filter((app) =>
+    app.isArchived === archived &&
+    (!department || app.preferredDepartmentSlug === department) &&
+    (!status || app.pipelineStatus === status) &&
+    (!search || [
+      app.referenceId, app.fullName, app.email, app.phoneWithCountryCode,
+      app.appliedPositionTitle, app.preferredDepartmentName, app.technicalSkills, app.cityCountry,
+    ].join(" ").toLowerCase().includes(search)),
+  );
+  const pageCount = Math.max(1, Math.ceil(matches.length / pageSize));
+  const requestedPage = Number(params.get("page"));
+  const page = Number.isSafeInteger(requestedPage) ? Math.min(pageCount, Math.max(1, requestedPage)) : 1;
+  const applications = matches.slice((page - 1) * pageSize, page * pageSize).map((app) => ({
+    id: app.id,
+    referenceId: app.referenceId,
+    fullName: app.fullName,
+    email: app.email,
+    cityCountry: app.cityCountry,
+    appliedPositionTitle: app.appliedPositionTitle,
+    preferredDepartmentName: app.preferredDepartmentName,
+    experienceLevel: app.experienceLevel,
+    preferredEmployment: app.preferredEmployment,
+    pipelineStatus: app.pipelineStatus,
+    assignedLeadName: app.assignedLeadName,
+    createdAt: app.createdAt,
+    technicalSkills: app.technicalSkills.slice(0, 180),
+  }));
 
   const activeApps = visibleApplications.filter((a) => !a.isArchived);
 
@@ -102,11 +127,14 @@ export async function GET(request: Request) {
     departments: [...db.departments].sort((a, b) => a.sortOrder - b.sortOrder),
     positions: [...db.positions].sort((a, b) => a.roleNumber - b.roleNumber),
     proposedPhases: PROPOSED_RECRUITMENT_PHASES,
-    applications: visibleApplications,
+    applications,
+    page,
+    pageCount,
+    matchedApplications: matches.length,
     adminUsers: sanitizedAdminUsers,
     auditLogs:
       session.role === "FOUNDER" || session.role === "HR_ADMIN"
         ? db.auditLogs.slice(0, 120)
         : [],
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }

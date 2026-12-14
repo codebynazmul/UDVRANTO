@@ -1,10 +1,10 @@
 "use client";
 
+import { MAX_RESUME_BYTES } from "@/lib/request-body";
 import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
-  Copy,
   ExternalLink,
   FileText,
   Loader2,
@@ -26,17 +26,6 @@ interface JobApplicationModalProps {
   departments: StoredDepartment[];
   isGeneralTalentPool?: boolean;
   initialDepartmentSlug?: string;
-}
-
-interface SubmissionSuccessPayload {
-  referenceId: string;
-  appliedPositionTitle: string;
-  isTalentPool: boolean;
-  emailConfirmation?: {
-    configured: boolean;
-    delivered: boolean;
-    reason?: string;
-  };
 }
 
 export function JobApplicationModal({
@@ -95,14 +84,12 @@ export function JobApplicationModal({
 
   const [resumeFile, setResumeFile] = useState<File | null>(null);
   const [dataProcessingConsent, setDataProcessingConsent] = useState(false);
-  const [talentPoolConsent, setTalentPoolConsent] = useState(true);
+  const [talentPoolConsent, setTalentPoolConsent] = useState(false);
   const [companyWebsiteTrap, setCompanyWebsiteTrap] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successData, setSuccessData] =
-    useState<SubmissionSuccessPayload | null>(null);
-  const [copiedRef, setCopiedRef] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
 
   const targetKey = `${isOpen}-${job?.slug || "general"}-${
     initialDepartmentSlug || ""
@@ -113,7 +100,7 @@ export function JobApplicationModal({
     setLastTargetKey(targetKey);
     if (isOpen) {
       setErrorMsg(null);
-      setSuccessData(null);
+      setSubmitted(false);
       setPreferredDepartmentSlug(
         job?.departmentSlug ||
           initialDepartmentSlug ||
@@ -161,9 +148,9 @@ export function JobApplicationModal({
       return;
     }
 
-    if (file.size > 5 * 1024 * 1024) {
+    if (file.size > MAX_RESUME_BYTES) {
       setErrorMsg(
-        "Resume file exceeds the 5 MB maximum size limit. Please compress or upload a smaller PDF/DOCX file."
+        "Resume file exceeds the 4 MiB maximum size limit. Please compress or upload a smaller PDF/DOCX file."
       );
       e.target.value = "";
       setResumeFile(null);
@@ -178,7 +165,7 @@ export function JobApplicationModal({
     setErrorMsg(null);
 
     if (!resumeFile) {
-      setErrorMsg("Please attach your Resume / CV (PDF or DOCX, max 5 MB).");
+      setErrorMsg("Please attach your Resume / CV (PDF or DOCX, max 4 MiB).");
       return;
     }
     if (!dataProcessingConsent) {
@@ -188,39 +175,14 @@ export function JobApplicationModal({
       return;
     }
 
-    const screeningAnswersList: Array<{
-      questionText: string;
-      answerText: string;
-    }> = [
-      {
-        questionText: DEFAULT_SCREENING_QUESTIONS[0].prompt,
-        answerText: qWhyUdvranto.trim(),
-      },
-      {
-        questionText: DEFAULT_SCREENING_QUESTIONS[1].prompt,
-        answerText: qProudProject.trim(),
-      },
-      {
-        questionText: DEFAULT_SCREENING_QUESTIONS[2].prompt,
-        answerText: qStrongestTech.trim(),
-      },
-      {
-        questionText: DEFAULT_SCREENING_QUESTIONS[3].prompt,
-        answerText: weeklyHoursCommitment.trim(),
-      },
-    ];
-
-    if (job?.customScreeningQuestions?.length) {
-      job.customScreeningQuestions.forEach((questionText, idx) => {
-        const ans = (customAnswers[idx] || "").trim();
-        if (ans) {
-          screeningAnswersList.push({
-            questionText,
-            answerText: ans,
-          });
-        }
-      });
-    }
+    const screeningAnswers = {
+      [DEFAULT_SCREENING_QUESTIONS[0].id]: qWhyUdvranto.trim(),
+      [DEFAULT_SCREENING_QUESTIONS[1].id]: qStrongestTech.trim(),
+      [DEFAULT_SCREENING_QUESTIONS[2].id]: qProudProject.trim(),
+      ...Object.fromEntries(
+        Object.entries(customAnswers).map(([index, answer]) => [`custom-${index}`, answer.trim()]),
+      ),
+    };
 
     if (
       !qWhyUdvranto.trim() ||
@@ -240,6 +202,7 @@ export function JobApplicationModal({
       );
       if (job) {
         formData.append("jobSlug", job.slug);
+        formData.append("screeningVersion", job.updatedAt);
       }
       formData.append("fullName", fullName.trim());
       formData.append("email", email.trim());
@@ -262,7 +225,7 @@ export function JobApplicationModal({
       formData.append("weeklyHoursCommitment", weeklyHoursCommitment.trim());
       formData.append(
         "screeningAnswers",
-        JSON.stringify(screeningAnswersList)
+        JSON.stringify(screeningAnswers)
       );
       formData.append(
         "dataProcessingConsent",
@@ -287,12 +250,7 @@ export function JobApplicationModal({
         );
       }
 
-      setSuccessData({
-        referenceId: data.referenceId,
-        appliedPositionTitle: data.appliedPositionTitle,
-        isTalentPool: Boolean(data.isTalentPool),
-        emailConfirmation: data.emailConfirmation,
-      });
+      setSubmitted(true);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -301,17 +259,6 @@ export function JobApplicationModal({
       );
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const copyReferenceId = async () => {
-    if (!successData) return;
-    try {
-      await navigator.clipboard.writeText(successData.referenceId);
-      setCopiedRef(true);
-      setTimeout(() => setCopiedRef(false), 2500);
-    } catch {
-      // ignore clipboard errors
     }
   };
 
@@ -371,82 +318,22 @@ export function JobApplicationModal({
 
         {/* Body */}
         <div className="max-h-[78vh] overflow-y-auto px-6 py-6">
-          {successData ? (
+          {submitted ? (
             <div className="space-y-6 py-4">
               <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-6">
                 <div className="flex items-start gap-4">
                   <CheckCircle2 className="h-8 w-8 shrink-0 text-emerald-400" />
                   <div>
                     <h3 className="text-lg font-bold text-white">
-                      {successData.isTalentPool
-                        ? "Talent Pool Profile Registered"
-                        : "Job Application Submitted"}
+                      Application request received
                     </h3>
                     <p className="mt-1 text-sm leading-relaxed text-slate-300">
-                      Thank you for applying for{" "}
-                      <strong className="text-white">
-                        {successData.appliedPositionTitle}
-                      </strong>{" "}
-                      at UDVRANTO Studio. Your application and private resume
-                      have been securely encrypted and logged into our
-                      recruitment system.
+                      Thank you for applying to UDVRANTO Studio. Check the inbox
+                      for the address you supplied for application confirmation and your reference.
                     </p>
                   </div>
                 </div>
-
-                <div className="mt-6 flex flex-col justify-between gap-3 rounded-xl border border-sky-500/30 bg-[#050810] p-4 sm:flex-row sm:items-center">
-                  <div>
-                    <div className="text-xs uppercase tracking-wider text-slate-400">
-                      Unique Application Reference ID
-                    </div>
-                    <div className="mt-1 font-mono text-lg font-bold tracking-wider text-sky-400 tabular-nums">
-                      {successData.referenceId}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={copyReferenceId}
-                    className="inline-flex items-center gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20 whitespace-nowrap shrink-0"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    {copiedRef ? "Copied Reference ID" : "Copy Reference ID"}
-                  </button>
-                </div>
               </div>
-
-              {successData.isTalentPool && (
-                <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 p-4 text-xs leading-relaxed text-amber-200">
-                  <strong>Talent Pool Notice:</strong> Your application is stored
-                  in the UDVRANTO Talent Pool. When an active vacancy is
-                  approved for your role or department, our recruitment team and
-                  department leads will review your profile. Joining the Talent
-                  Pool expresses interest in future opportunities and does not
-                  guarantee employment.
-                </div>
-              )}
-
-              {successData.emailConfirmation && (
-                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs text-slate-400">
-                  {successData.emailConfirmation.delivered ? (
-                    <span>
-                      A confirmation email with Reference ID{" "}
-                      <strong className="text-slate-200">
-                        {successData.referenceId}
-                      </strong>{" "}
-                      has been sent to <strong className="text-slate-200">{email}</strong>.
-                    </span>
-                  ) : (
-                    <span>
-                      Please save your Reference ID{" "}
-                      <strong className="text-slate-200">
-                        {successData.referenceId}
-                      </strong>{" "}
-                      for your records. Your submission is stored in the
-                      UDVRANTO Recruitment Database.
-                    </span>
-                  )}
-                </div>
-              )}
 
               <div className="flex justify-end pt-2">
                 <button
@@ -805,7 +692,7 @@ export function JobApplicationModal({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-300">
-                    Resume / CV Upload (PDF or DOCX, max 5 MB){" "}
+                    Resume / CV Upload (PDF or DOCX, max 4 MiB){" "}
                     <span className="text-rose-400">*</span>
                   </label>
                   <label
@@ -827,7 +714,7 @@ export function JobApplicationModal({
                           Click to select your Resume / CV
                         </div>
                         <div className="text-xs text-slate-400">
-                          Accepted formats: .pdf or .docx · Maximum file size: 5 MB · Stored in private encrypted HR storage
+                          Accepted formats: .pdf or .docx · Maximum file size: 4 MiB · Stored in private encrypted HR storage
                         </div>
                       </div>
                     )}
@@ -925,6 +812,7 @@ export function JobApplicationModal({
                   </label>
                   <textarea
                     id="app-q1"
+                    maxLength={3000}
                     rows={2}
                     required
                     value={qWhyUdvranto}
@@ -944,11 +832,12 @@ export function JobApplicationModal({
                   </label>
                   <textarea
                     id="app-q2"
+                    maxLength={3000}
                     rows={3}
                     required
-                    value={qProudProject}
-                    onChange={(e) => setQProudProject(e.target.value)}
-                    placeholder="Describe the problem, your technical or creative approach, and the outcome..."
+                    value={qStrongestTech}
+                    onChange={(e) => setQStrongestTech(e.target.value)}
+                    placeholder="List the languages, tools, or skills relevant to this role..."
                     className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#050810] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
                   />
                 </div>
@@ -963,11 +852,12 @@ export function JobApplicationModal({
                   </label>
                   <textarea
                     id="app-q3"
+                    maxLength={3000}
                     rows={2}
                     required
-                    value={qStrongestTech}
-                    onChange={(e) => setQStrongestTech(e.target.value)}
-                    placeholder="List the languages, engines, frameworks, or workflows where you deliver your strongest work..."
+                    value={qProudProject}
+                    onChange={(e) => setQProudProject(e.target.value)}
+                    placeholder="Describe the problem, your approach, and the outcome..."
                     className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#050810] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
                   />
                 </div>
@@ -1008,6 +898,7 @@ export function JobApplicationModal({
                     </label>
                     <textarea
                       rows={2}
+                      maxLength={3000}
                       value={customAnswers[idx] || ""}
                       onChange={(e) =>
                         setCustomAnswers((prev) => ({
@@ -1078,6 +969,7 @@ export function JobApplicationModal({
                 <label className="flex items-start gap-3 text-xs leading-relaxed text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
+                    required={isTalentPoolMode}
                     checked={talentPoolConsent}
                     onChange={(e) => setTalentPoolConsent(e.target.checked)}
                     className="mt-0.5 h-4 w-4 rounded border-white/20 bg-[#050810] text-sky-500 focus:ring-sky-500"

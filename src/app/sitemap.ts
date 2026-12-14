@@ -1,9 +1,11 @@
 import type { MetadataRoute } from "next";
 
 import { APPS, APPS_SITE_URL } from "@/data/apps";
-import { SEED_JOB_POSITIONS } from "@/data/careers-seed";
+import { getPublicCareersPayload } from "@/lib/recruitment-store";
 
-export default function sitemap(): MetadataRoute.Sitemap {
+export const dynamic = "force-dynamic";
+
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
 
   const indexableAppEntries: MetadataRoute.Sitemap = APPS.filter(
@@ -15,11 +17,10 @@ export default function sitemap(): MetadataRoute.Sitemap {
     priority: app.status === "live" ? 0.8 : 0.6,
   }));
 
-  const careerRoleEntries: MetadataRoute.Sitemap = SEED_JOB_POSITIONS.filter(
-    (role) => role.isPublished
-  ).map((role) => ({
+  const { positions } = await getPublicCareersPayload();
+  const careerRoleEntries: MetadataRoute.Sitemap = positions.map((role) => ({
     url: `${APPS_SITE_URL}/careers/${role.slug}`,
-    lastModified: now,
+    lastModified: role.updatedAt,
     changeFrequency: "weekly",
     priority: 0.75,
   }));

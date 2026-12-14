@@ -1,16 +1,19 @@
 import crypto from "node:crypto";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
+import { DEFAULT_SCREENING_QUESTIONS } from "@/data/careers-seed";
+import { isApplicationDeadlinePassed } from "@/lib/recruitment-deadline";
+import { MAX_APPLICATION_BYTES, MAX_RESUME_BYTES, readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
 import {
   sendCandidateConfirmationEmail,
   sendHrNewApplicationNotification,
 } from "@/lib/recruitment-mail";
 import {
-  checkSubmissionRateLimit,
-  persistRecruitmentDb,
+  consumeRequestLimit,
+  trustedClientIdentifier,
+  insertApplication,
   readRecruitmentDb,
-  recordAuditLog,
-  savePrivateResumeFile,
+  RecruitmentSubmissionError,
   validateResumeBuffer,
   type StoredApplication,
   type StoredDocument,
@@ -60,25 +63,20 @@ function generateReferenceId(): string {
 
 export async function POST(request: Request) {
   try {
-    const forwardedFor = request.headers.get("x-forwarded-for");
-    const ipAddress = forwardedFor
-      ? forwardedFor.split(",")[0].trim()
-      : "127.0.0.1";
-
-    const rateCheck = checkSubmissionRateLimit(ipAddress);
-    if (!rateCheck.allowed) {
+    const client = trustedClientIdentifier(request);
+    if (!(await consumeRequestLimit("apply", 60, 900)) ||
+      (client && !(await consumeRequestLimit("apply-client", 6, 900, client)))) {
       return NextResponse.json(
-        {
-          ok: false,
-          error: `Too many application submissions from your network. Please wait ${
-            rateCheck.retryAfterSeconds ?? 60
-          } seconds before trying again.`,
-        },
-        { status: 429 }
+        { ok: false, error: "Too many submission attempts. Please try again shortly." },
+        { status: 429, headers: { "Retry-After": "900" } },
       );
     }
 
-    const formData = await request.formData();
+    const body = await readBoundedBody(request, MAX_APPLICATION_BYTES);
+    const formData = await body.formData().catch(() => null);
+    if (!formData) {
+      return NextResponse.json({ ok: false, error: "Invalid application form." }, { status: 400 });
+    }
 
     // Bot protection honeypot check
     const honeypot = String(formData.get("companyWebsiteTrap") || "").trim();
@@ -170,12 +168,6 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    if (!preferredDepartmentSlug) {
-      return NextResponse.json(
-        { ok: false, error: "Please select a department." },
-        { status: 400 }
-      );
-    }
     if (!experienceLevel) {
       return NextResponse.json(
         { ok: false, error: "Please select your years of experience." },
@@ -254,8 +246,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const db = readRecruitmentDb();
-    const matchedJob = jobSlug
+    const db = await readRecruitmentDb();
+    const matchedJob = !isTalentPoolGeneral && jobSlug
       ? db.positions.find((p) => p.slug === jobSlug && p.isPublished)
       : undefined;
 
@@ -266,7 +258,7 @@ export async function POST(request: Request) {
       );
     }
 
-    if (matchedJob && matchedJob.recruitmentStatus === "CLOSED") {
+    if (matchedJob && (matchedJob.recruitmentStatus === "CLOSED" || isApplicationDeadlinePassed(matchedJob.applicationDeadline))) {
       return NextResponse.json(
         {
           ok: false,
@@ -277,43 +269,75 @@ export async function POST(request: Request) {
       );
     }
 
-    // Check duplicate active application for the same email + role
-    const targetRoleKey = isTalentPoolGeneral
-      ? `talent-pool:${preferredDepartmentSlug}`
-      : `role:${matchedJob!.slug}`;
-
-    const duplicateExisting = db.applications.find((app) => {
-      if (app.isArchived) return false;
-      if (app.email.toLowerCase() !== email) return false;
-      if (app.pipelineStatus === "REJECTED") return false;
-      const appKey = app.isTalentPoolGeneral
-        ? `talent-pool:${app.preferredDepartmentSlug}`
-        : `role:${app.jobSlug}`;
-      return appKey === targetRoleKey;
-    });
-
-    if (duplicateExisting) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `An active application from ${email} is already on file for this role (Reference ID: ${duplicateExisting.referenceId}).`,
-        },
-        { status: 409 }
-      );
+    const department = db.departments.find(
+      (item) => item.slug === (matchedJob?.departmentSlug ?? preferredDepartmentSlug),
+    );
+    if (!department) {
+      return NextResponse.json({ ok: false, error: "Please select a valid department." }, { status: 400 });
     }
 
-    // Validate & store uploaded resume
+    const isTalentPoolSubmission =
+      isTalentPoolGeneral ||
+      (matchedJob ? matchedJob.recruitmentStatus === "TALENT_POOL" : true);
+
+    if (isTalentPoolSubmission && !talentPoolConsent) {
+      return NextResponse.json({ ok: false, error: "Please consent to Talent Pool retention to enroll." }, { status: 400 });
+    }
+
+    let rawAnswers: unknown;
+    try {
+      rawAnswers = JSON.parse(screeningAnswersJson);
+    } catch {
+      rawAnswers = null;
+    }
+    if (!rawAnswers || typeof rawAnswers !== "object" || Array.isArray(rawAnswers)) {
+      return NextResponse.json({ ok: false, error: "Please complete the screening questions." }, { status: 400 });
+    }
+
+    if (matchedJob?.customScreeningQuestions.length && formData.get("screeningVersion") !== matchedJob.updatedAt) {
+      return NextResponse.json({ ok: false, error: "The screening questions changed. Reload the form and try again." }, { status: 409 });
+    }
+
+    const questions = [
+      ...DEFAULT_SCREENING_QUESTIONS,
+      ...(matchedJob?.customScreeningQuestions ?? []).map((prompt, index) => ({
+        id: `custom-${index}`,
+        prompt,
+        isRequired: false,
+      })),
+    ];
+    const parsedScreeningAnswers: StoredScreeningAnswer[] = [];
+    for (const question of questions) {
+      const raw = question.id === "sq-weekly-hours"
+        ? weeklyHoursCommitment
+        : Object.hasOwn(rawAnswers, question.id)
+          ? (rawAnswers as Record<string, unknown>)[question.id]
+          : undefined;
+      const answerText = typeof raw === "string" ? raw.trim() : "";
+      if ((question.isRequired && !answerText) || answerText.length > 3000) {
+        return NextResponse.json(
+          { ok: false, error: "Complete all required screening questions in 3,000 characters or fewer." },
+          { status: 400 },
+        );
+      }
+      if (answerText) {
+        parsedScreeningAnswers.push({ id: `ans-${crypto.randomUUID()}`, questionText: question.prompt, answerText });
+      }
+    }
+
+    // Validate the uploaded resume before opening the database transaction.
     const resumeFile = formData.get("resume");
     if (!resumeFile || !(resumeFile instanceof File)) {
       return NextResponse.json(
         {
           ok: false,
-          error: "Please upload your Resume / CV in PDF or DOCX format (max 5 MB).",
+          error: "Please upload your Resume / CV in PDF or DOCX format (max 4 MiB).",
         },
         { status: 400 }
       );
     }
 
+    if (resumeFile.size > MAX_RESUME_BYTES) throw new RequestBodyTooLarge();
     const arrayBuf = await resumeFile.arrayBuffer();
     const resumeBuffer = Buffer.from(arrayBuf);
     const validation = validateResumeBuffer(
@@ -332,50 +356,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const storedResume = savePrivateResumeFile(
-      resumeFile.name,
-      validation.detectedType,
-      resumeBuffer
-    );
-
-    // Parse screening answers
-    let parsedScreeningAnswers: StoredScreeningAnswer[] = [];
-    try {
-      const rawArr = JSON.parse(screeningAnswersJson);
-      if (Array.isArray(rawArr)) {
-        parsedScreeningAnswers = rawArr
-          .filter(
-            (item) =>
-              item &&
-              typeof item.questionText === "string" &&
-              typeof item.answerText === "string" &&
-              item.answerText.trim().length > 0
-          )
-          .map((item) => ({
-            id: `ans-${crypto.randomUUID()}`,
-            questionText: String(item.questionText).trim().slice(0, 300),
-            answerText: String(item.answerText).trim().slice(0, 3000),
-          }));
-      }
-    } catch {
-      parsedScreeningAnswers = [];
-    }
-
-    const deptObj =
-      db.departments.find((d) => d.slug === preferredDepartmentSlug) ||
-      (matchedJob
-        ? db.departments.find((d) => d.slug === matchedJob.departmentSlug)
-        : undefined);
-
-    const departmentName =
-      deptObj?.name || matchedJob?.departmentName || "General Studio";
-    const departmentSlug =
-      deptObj?.slug || matchedJob?.departmentSlug || preferredDepartmentSlug;
-
-    const isTalentPoolSubmission =
-      isTalentPoolGeneral ||
-      (matchedJob ? matchedJob.recruitmentStatus === "TALENT_POOL" : true);
-
     const initialStatus = isTalentPoolGeneral
       ? "TALENT_POOL"
       : "APPLICATION_RECEIVED";
@@ -392,13 +372,13 @@ export async function POST(request: Request) {
       id: `doc-${crypto.randomUUID()}`,
       applicationId,
       originalFileName: resumeFile.name.replace(/[^\w.\- ()]/g, "_").slice(0, 140),
-      storedFileName: storedResume.storedFileName,
+      storedFileName: `cv-${crypto.randomUUID()}.${validation.detectedType}`,
       mimeType:
         validation.detectedType === "pdf"
           ? "application/pdf"
           : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       fileSizeBytes: resumeBuffer.byteLength,
-      sha256Checksum: storedResume.sha256Checksum,
+      sha256Checksum: crypto.createHash("sha256").update(resumeBuffer).digest("hex"),
       uploadedAt: nowIso,
     };
 
@@ -412,8 +392,8 @@ export async function POST(request: Request) {
       jobPositionId: matchedJob ? matchedJob.id : null,
       jobSlug: matchedJob ? matchedJob.slug : null,
       appliedPositionTitle,
-      preferredDepartmentSlug: departmentSlug,
-      preferredDepartmentName: departmentName,
+      preferredDepartmentSlug: department.slug,
+      preferredDepartmentName: department.name,
       isTalentPoolGeneral,
       areaOfExpertise,
       fullName,
@@ -437,7 +417,7 @@ export async function POST(request: Request) {
       assignedLeadId: null,
       assignedLeadName: null,
       dataProcessingConsent,
-      talentPoolConsent: isTalentPoolSubmission ? true : talentPoolConsent,
+      talentPoolConsent,
       isArchived: false,
       retentionExpiresAt: retentionDate.toISOString(),
       documents: [docRecord],
@@ -462,10 +442,7 @@ export async function POST(request: Request) {
       updatedAt: nowIso,
     };
 
-    db.applications.unshift(newApplication);
-    persistRecruitmentDb(db);
-
-    recordAuditLog({
+    const inserted = await insertApplication(newApplication, resumeBuffer, matchedJob?.updatedAt, {
       actorEmail: email,
       actorName: fullName,
       actorRole: "APPLICANT",
@@ -477,42 +454,46 @@ export async function POST(request: Request) {
       } application for ${appliedPositionTitle} (${referenceId}).`,
     });
 
-    // Send candidate confirmation & HR notification emails if Resend is configured
-    const [candidateEmailResult] = await Promise.all([
-      sendCandidateConfirmationEmail({
-        candidateName: fullName,
-        candidateEmail: email,
-        positionTitle: appliedPositionTitle,
-        referenceId,
-        isTalentPool: isTalentPoolSubmission,
-      }),
-      sendHrNewApplicationNotification({
-        candidateName: fullName,
-        positionTitle: appliedPositionTitle,
-        departmentName,
-        referenceId,
-        isTalentPool: isTalentPoolSubmission,
-      }),
-    ]);
+    if (inserted) {
+      after(async () => {
+        const results = await Promise.all([
+          sendCandidateConfirmationEmail({
+            candidateName: fullName,
+            candidateEmail: email,
+            positionTitle: appliedPositionTitle,
+            referenceId,
+            isTalentPool: isTalentPoolSubmission,
+          }),
+          sendHrNewApplicationNotification({
+            candidateName: fullName,
+            positionTitle: appliedPositionTitle,
+            departmentName: department.name,
+            referenceId,
+            isTalentPool: isTalentPoolSubmission,
+          }),
+        ]);
+        for (const [index, result] of results.entries()) {
+          if (result.configured && !result.delivered) {
+            console.warn("[recruitment] Application email failed", { referenceId, kind: index === 0 ? "candidate" : "hr" });
+          }
+        }
+      });
+    }
 
-    return NextResponse.json({
-      ok: true,
-      referenceId,
-      applicationId,
-      appliedPositionTitle,
-      pipelineStatus: initialStatus,
-      isTalentPool: isTalentPoolSubmission,
-      emailConfirmation: candidateEmailResult,
-    });
+    return NextResponse.json({ ok: true }, { status: 202 });
   } catch (err) {
+    if (err instanceof RequestBodyTooLarge) {
+      return NextResponse.json({ ok: false, error: "The application is too large. CVs can be up to 4 MiB." }, { status: 413 });
+    }
+    if (err instanceof RecruitmentSubmissionError) {
+      return NextResponse.json({ ok: false, error: err.message }, { status: err.status });
+    }
     console.error("[api/recruitment/apply] Error:", err);
     return NextResponse.json(
       {
         ok: false,
         error:
-          err instanceof Error
-            ? err.message
-            : "Failed to process your application. Please try again.",
+          "Failed to process your application. Please try again.",
       },
       { status: 500 }
     );

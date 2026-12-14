@@ -10,12 +10,14 @@ import {
   type EmailNotificationResult,
 } from "@/lib/recruitment-mail";
 import {
-  deletePrivateResumeFile,
+  canAccessApplication,
+  deleteApplication,
   persistRecruitmentDb,
   readRecruitmentDb,
   recordAuditLog,
   verifyAdminSessionFromRequest,
   type StoredApplication,
+  type StoredInterview,
 } from "@/lib/recruitment-store";
 
 export const runtime = "nodejs";
@@ -25,31 +27,46 @@ const ALLOWED_PIPELINE_STATUSES = new Set<PipelineStatus>(
   PIPELINE_STAGES.map((s) => s.id)
 );
 
-function canAccessApplication(
-  session: {
-    userId: string;
-    role: string;
-    departmentSlug: string | null;
-  },
-  app: StoredApplication
-): boolean {
-  if (session.role === "FOUNDER" || session.role === "HR_ADMIN") {
-    return true;
+function sendInterviewInvitation(app: StoredApplication, interview: StoredInterview) {
+  const stageLabels = {
+    FOUNDER_REVIEW: "Founder Review",
+    HR_SCREENING: "HR Screening",
+    DEPARTMENT_LEAD_INTERVIEW: "Department Lead Interview",
+  };
+  const stageLabel = stageLabels[interview.stage];
+  return sendCandidateStageNotificationEmail({
+    candidateName: app.fullName,
+    candidateEmail: app.email,
+    positionTitle: app.appliedPositionTitle,
+    referenceId: app.referenceId,
+    notificationType: "INTERVIEW_INVITATION",
+    newStatusLabel: stageLabel,
+    customMessage: interview.summaryNotes || undefined,
+    interviewDetails: {
+      stageLabel,
+      scheduledAtIso: interview.scheduledAt,
+      durationMinutes: interview.durationMinutes,
+      meetingLink: interview.meetingLink,
+      interviewerName: interview.interviewerName,
+    },
+  });
+}
+
+export async function GET(request: Request) {
+  const session = await verifyAdminSessionFromRequest(request);
+  if (!session) return NextResponse.json({ ok: false, error: "Unauthorized." }, { status: 401 });
+
+  const id = new URL(request.url).searchParams.get("id");
+  const db = await readRecruitmentDb();
+  const application = db.applications.find((item) => item.id === id);
+  if (!application || !canAccessApplication(session, application)) {
+    return NextResponse.json({ ok: false, error: "Application not found." }, { status: 404 });
   }
-  if (session.role === "DEPARTMENT_LEAD") {
-    return (
-      app.assignedLeadId === session.userId ||
-      Boolean(
-        session.departmentSlug &&
-          app.preferredDepartmentSlug === session.departmentSlug
-      )
-    );
-  }
-  return false;
+  return NextResponse.json({ ok: true, application }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(request: Request) {
-  const session = verifyAdminSessionFromRequest(request);
+  const session = await verifyAdminSessionFromRequest(request);
   if (!session) {
     return NextResponse.json(
       { ok: false, error: "Unauthorized." },
@@ -62,7 +79,7 @@ export async function POST(request: Request) {
     const action = String(body.action || "").trim();
     const applicationId = String(body.applicationId || "").trim();
 
-    const db = readRecruitmentDb();
+    const db = await readRecruitmentDb();
     const appIndex = db.applications.findIndex((a) => a.id === applicationId);
     if (appIndex === -1) {
       return NextResponse.json(
@@ -97,6 +114,13 @@ export async function POST(request: Request) {
         );
       }
 
+      if (nextStatus === "TALENT_POOL" && !app.talentPoolConsent) {
+        return NextResponse.json(
+          { ok: false, error: "The applicant did not consent to Talent Pool retention." },
+          { status: 400 },
+        );
+      }
+
       // Only Founder or HR Admin can mark Offer Extended or Hired
       if (
         (nextStatus === "OFFER_EXTENDED" || nextStatus === "HIRED") &&
@@ -126,10 +150,10 @@ export async function POST(request: Request) {
         createdAt: now,
       });
 
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
       const stageMeta = PIPELINE_STAGES.find((s) => s.id === nextStatus);
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -180,9 +204,9 @@ export async function POST(request: Request) {
       });
       app.updatedAt = now;
 
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -211,7 +235,7 @@ export async function POST(request: Request) {
         app.assignedLeadId = null;
         app.assignedLeadName = null;
       } else {
-        const matchedLead = db.adminUsers.find((u) => u.id === leadId);
+        const matchedLead = db.adminUsers.find((u) => u.id === leadId && u.isActive && u.role === "DEPARTMENT_LEAD");
         if (!matchedLead) {
           return NextResponse.json(
             { ok: false, error: "Selected reviewer account not found." },
@@ -223,9 +247,9 @@ export async function POST(request: Request) {
       }
 
       app.updatedAt = now;
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -274,9 +298,9 @@ export async function POST(request: Request) {
       });
       app.updatedAt = now;
 
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -295,38 +319,46 @@ export async function POST(request: Request) {
         | "DEPARTMENT_LEAD_INTERVIEW"
         | "FOUNDER_REVIEW";
       const scheduledAt = String(body.scheduledAt || "").trim();
-      const durationMinutes = Number(body.durationMinutes || 45);
+      const durationMinutes = body.durationMinutes ?? 45;
       const meetingLink = String(body.meetingLink || "").trim() || null;
       const interviewerName =
         String(body.interviewerName || "").trim() || session.name;
       const summaryNotes = String(body.summaryNotes || "").trim() || null;
       const sendInvitationEmail = Boolean(body.sendInvitationEmail);
 
-      if (!scheduledAt || Number.isNaN(Date.parse(scheduledAt))) {
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(scheduledAt) || !Number.isFinite(Date.parse(scheduledAt))) {
         return NextResponse.json(
-          { ok: false, error: "Please provide a valid interview date and time." },
+          { ok: false, error: "Please provide a valid interview date, time, and time zone." },
           { status: 400 }
+        );
+      }
+
+      if (!Number.isInteger(durationMinutes) || durationMinutes < 15 || durationMinutes > 240) {
+        return NextResponse.json(
+          { ok: false, error: "Interview duration must be 15 to 240 whole minutes." },
+          { status: 400 },
         );
       }
 
       const scheduledIso = new Date(scheduledAt).toISOString();
 
-      app.interviews.unshift({
+      const interview: StoredInterview = {
         id: `int-${crypto.randomUUID()}`,
         stage,
         scheduledAt: scheduledIso,
-        durationMinutes: Math.max(15, Math.min(240, durationMinutes)),
+        durationMinutes,
         meetingLink,
         interviewerName,
         status: "SCHEDULED",
         summaryNotes,
         createdAt: now,
-      });
+      };
+      app.interviews.unshift(interview);
       app.updatedAt = now;
 
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -336,38 +368,22 @@ export async function POST(request: Request) {
         summary: `Scheduled ${stage} interview for ${app.fullName} (${app.referenceId}) with ${interviewerName}.`,
       });
 
-      let emailResult: EmailNotificationResult | null = null;
-      if (sendInvitationEmail) {
-        const stageLabel =
-          stage === "FOUNDER_REVIEW"
-            ? "Founder Review"
-            : stage === "HR_SCREENING"
-              ? "HR Screening"
-              : "Department Lead Interview";
-
-        emailResult = await sendCandidateStageNotificationEmail({
-          candidateName: app.fullName,
-          candidateEmail: app.email,
-          positionTitle: app.appliedPositionTitle,
-          referenceId: app.referenceId,
-          notificationType: "INTERVIEW_INVITATION",
-          newStatusLabel: stageLabel,
-          customMessage: summaryNotes || undefined,
-          interviewDetails: {
-            stageLabel,
-            scheduledAtIso: scheduledIso,
-            durationMinutes,
-            meetingLink,
-            interviewerName,
-          },
-        });
-      }
+      const emailResult = sendInvitationEmail ? await sendInterviewInvitation(app, interview) : null;
 
       return NextResponse.json({
         ok: true,
         application: app,
         emailResult,
       });
+    }
+
+    if (action === "send_interview_invite") {
+      const interview = app.interviews.find((item) => item.id === body.interviewId);
+      if (!interview || interview.status !== "SCHEDULED" || Date.parse(interview.scheduledAt) <= Date.now()) {
+        return NextResponse.json({ ok: false, error: "No upcoming interview found." }, { status: 404 });
+      }
+      const emailResult = await sendInterviewInvitation(app, interview);
+      return NextResponse.json({ ok: true, emailResult });
     }
 
     if (action === "toggle_archive") {
@@ -383,9 +399,9 @@ export async function POST(request: Request) {
 
       app.isArchived = !app.isArchived;
       app.updatedAt = now;
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -412,24 +428,7 @@ export async function POST(request: Request) {
         );
       }
 
-      for (const doc of app.documents) {
-        deletePrivateResumeFile(doc.storedFileName);
-      }
-
-      const deletedRef = app.referenceId;
-      const deletedName = app.fullName;
-      db.applications.splice(appIndex, 1);
-      persistRecruitmentDb(db);
-
-      recordAuditLog({
-        actorEmail: session.email,
-        actorName: session.name,
-        actorRole: session.role,
-        action: "APPLICATION_PERMANENTLY_DELETED",
-        entityType: "JOB_APPLICATION",
-        entityId: applicationId,
-        summary: `Permanently purged applicant record ${deletedRef} (${deletedName}) and associated private resume files.`,
-      });
+      await deleteApplication(applicationId, session);
 
       return NextResponse.json({
         ok: true,

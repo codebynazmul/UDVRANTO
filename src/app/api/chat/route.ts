@@ -1,4 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
+import { consumeRequestLimit, trustedClientIdentifier } from "@/lib/recruitment-store";
+import { readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
 function getAI(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -69,12 +71,15 @@ async function startStream(ai: GoogleGenAI, contents: any[]) {
 export async function POST(req: Request) {
   let messages: Msg[];
   try {
-    ({ messages } = (await req.json()) as { messages: Msg[] });
-  } catch {
+    const input = await readBoundedBody(req, 64 * 1024);
+    ({ messages } = (await input.json()) as { messages: Msg[] });
+  } catch (error) {
+    if (error instanceof RequestBodyTooLarge) return new Response("Conversation is too large", { status: 413 });
     return new Response("Bad request", { status: 400 });
   }
 
-  if (!Array.isArray(messages) || messages.length === 0) {
+  if (!Array.isArray(messages) || messages.length === 0 ||
+    messages.some((item) => !item || !["user", "assistant"].includes(item.role) || typeof item.content !== "string")) {
     return new Response("Bad request", { status: 400 });
   }
 
@@ -89,6 +94,16 @@ export async function POST(req: Request) {
       "The assistant is not configured right now. Please email hello@udvranto.com.",
       { status: 503 }
     );
+  }
+
+  try {
+    const client = trustedClientIdentifier(req);
+    if (!(await consumeRequestLimit("chat", 120, 60)) ||
+      (client && !(await consumeRequestLimit("chat-client", 12, 60, client)))) {
+      return new Response("Too many requests. Try again shortly.", { status: 429, headers: { "Retry-After": "60" } });
+    }
+  } catch {
+    return new Response("The assistant is temporarily unavailable.", { status: 503 });
   }
 
   let stream;

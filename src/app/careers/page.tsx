@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { CareersPortalClient } from "@/components/careers/CareersPortalClient";
+import { APPS_SITE_URL } from "@/data/apps";
 import { getPublicCareersPayload } from "@/lib/recruitment-store";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic";
 const PAGE_TITLE = "Careers at UDVRANTO Studio | Build the Impossible";
 const PAGE_DESCRIPTION =
   "Join UDVRANTO Studio to build the future of Android apps, web software, AI agents, games, QA, design and digital innovation. Explore career opportunities or join our Talent Pool.";
-const CANONICAL_URL = "https://www.udvranto.com/careers";
+const CANONICAL_URL = `${APPS_SITE_URL}/careers`;
 
 export const metadata: Metadata = {
   title: {
@@ -47,52 +48,11 @@ export const metadata: Metadata = {
   },
 };
 
-export default function CareersPage() {
-  const payload = getPublicCareersPayload();
-
-  // Only generate JobPosting JSON-LD for actively hiring vacancies (never for Talent Pool categories)
-  const activeHiringJobs = payload.positions.filter(
-    (p) => p.recruitmentStatus === "ACTIVELY_HIRING" && p.approvedVacancies > 0
-  );
-
-  const jobPostingsJsonLd = activeHiringJobs.map((job) => ({
-    "@context": "https://schema.org",
-    "@type": "JobPosting",
-    title: job.title,
-    description: `${job.overview} Responsibilities: ${job.responsibilities.join(
-      " "
-    )}`,
-    datePosted: job.updatedAt.slice(0, 10),
-    ...(job.applicationDeadline
-      ? { validThrough: job.applicationDeadline }
-      : {}),
-    ...(job.employmentType ? { employmentType: job.employmentType } : {}),
-    hiringOrganization: {
-      "@type": "Organization",
-      name: "UDVRANTO Studio",
-      sameAs: "https://www.udvranto.com",
-      logo: "https://www.udvranto.com/logos/udvranto-logo-square.png",
-    },
-    jobLocationType:
-      job.workArrangement &&
-      job.workArrangement.toLowerCase().includes("remote")
-        ? "TELECOMMUTE"
-        : undefined,
-    totalJobOpenings: job.approvedVacancies,
-    directApply: true,
-    url: `https://www.udvranto.com/careers/${job.slug}`,
-  }));
+export default async function CareersPage() {
+  const payload = await getPublicCareersPayload();
 
   return (
     <div className="min-h-screen flex flex-col bg-[#050810]">
-      {jobPostingsJsonLd.length > 0 && (
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{
-            __html: JSON.stringify(jobPostingsJsonLd),
-          }}
-        />
-      )}
       <Header />
       <main className="flex-1">
         <CareersPortalClient

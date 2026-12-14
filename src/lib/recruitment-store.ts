@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { Pool, type PoolClient } from "pg";
+import { isApplicationDeadlinePassed } from "./recruitment-deadline";
+import { MAX_RESUME_BYTES } from "./request-body";
 
 import {
   DEFAULT_SCREENING_QUESTIONS,
@@ -209,41 +211,98 @@ export interface AuthenticatedAdminSession {
   expiresAt: number;
 }
 
-const globalStore = globalThis as unknown as {
-  __udvrantoRecruitmentDb?: RecruitmentDatabaseSchema;
-  __udvrantoAdminSessions?: Map<string, AuthenticatedAdminSession>;
-  __udvrantoRateLimits?: Map<string, { count: number; resetAt: number }>;
-  __udvrantoStorageDir?: string;
+export function canAccessApplication(
+  session: Pick<AuthenticatedAdminSession, "userId" | "departmentSlug" | "role">,
+  app: StoredApplication,
+): boolean {
+  return session.role === "FOUNDER" || session.role === "HR_ADMIN" ||
+    (session.role === "DEPARTMENT_LEAD" &&
+      (app.assignedLeadId === session.userId || app.preferredDepartmentSlug === session.departmentSlug));
+}
+
+const globalStore = globalThis as typeof globalThis & {
+  recruitmentPool?: Pool;
+  recruitmentReady?: Promise<void>;
 };
 
-function resolvePrivateStorageDir(): string {
-  if (globalStore.__udvrantoStorageDir) {
-    return globalStore.__udvrantoStorageDir;
+function getPool(): Pool {
+  const connectionString = process.env.RECRUITMENT_DATABASE_URL;
+  if (!connectionString) {
+    throw new Error("RECRUITMENT_DATABASE_URL is required.");
   }
-  const localCandidate = path.resolve(process.cwd(), ".data", "recruitment");
+  return (globalStore.recruitmentPool ??= new Pool({
+    connectionString,
+    max: 5,
+    connectionTimeoutMillis: 5000,
+  }));
+}
+
+async function initializeRecruitmentStorage() {
+  const client = await getPool().connect();
   try {
-    fs.mkdirSync(path.join(localCandidate, "private-resumes"), { recursive: true });
-    const probe = path.join(localCandidate, ".write-probe");
-    fs.writeFileSync(probe, "ok");
-    fs.unlinkSync(probe);
-    globalStore.__udvrantoStorageDir = localCandidate;
-    return localCandidate;
-  } catch {
-    const tmpCandidate = path.resolve(os.tmpdir(), "udvranto-recruitment");
-    fs.mkdirSync(path.join(tmpCandidate, "private-resumes"), { recursive: true });
-    globalStore.__udvrantoStorageDir = tmpCandidate;
-    return tmpCandidate;
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(1357054801)");
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS recruitment_state (
+        id integer PRIMARY KEY CHECK (id = 1),
+        data jsonb NOT NULL
+      );
+      ALTER TABLE recruitment_state ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0;
+      CREATE TABLE IF NOT EXISTS recruitment_resumes (
+        name text PRIMARY KEY,
+        content bytea NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS recruitment_sessions (
+        token_hash text PRIMARY KEY,
+        data jsonb NOT NULL,
+        expires_at timestamptz NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS recruitment_rate_limits (
+        key text PRIMARY KEY,
+        attempts integer NOT NULL,
+        expires_at timestamptz NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS recruitment_rate_limits_expiry ON recruitment_rate_limits (expires_at)
+    `);
+    const state = await client.query("SELECT 1 FROM recruitment_state WHERE id = 1");
+    if (!state.rowCount) {
+      const legacyDir = process.env.RECRUITMENT_LEGACY_DIR;
+      const db: RecruitmentDatabaseSchema = legacyDir
+        ? JSON.parse(fs.readFileSync(path.join(legacyDir, "recruitment-db.json"), "utf8"))
+        : buildInitialSeedDatabase();
+      if (db.version !== 1 || ![db.departments, db.positions, db.applications, db.adminUsers, db.auditLogs].every(Array.isArray)) {
+        throw new Error("Unsupported recruitment database format.");
+      }
+      if (legacyDir) {
+        for (const app of db.applications) {
+          for (const doc of app.documents) {
+            if (!isResumeFileName(doc.storedFileName)) throw new Error("Invalid legacy resume name.");
+            const content = fs.readFileSync(path.join(legacyDir, "private-resumes", doc.storedFileName));
+            await client.query(
+              "INSERT INTO recruitment_resumes (name, content) VALUES ($1, $2)",
+              [doc.storedFileName, content],
+            );
+          }
+        }
+      }
+      await client.query("INSERT INTO recruitment_state (id, data) VALUES (1, $1)", [db]);
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
   }
 }
 
-function getDbFilePath(): string {
-  return path.join(resolvePrivateStorageDir(), "recruitment-db.json");
-}
-
-export function getPrivateResumeDirectory(): string {
-  const dir = path.join(resolvePrivateStorageDir(), "private-resumes");
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+async function getRecruitmentPool() {
+  globalStore.recruitmentReady ??= initializeRecruitmentStorage().catch((error) => {
+    globalStore.recruitmentReady = undefined;
+    throw error;
+  });
+  await globalStore.recruitmentReady;
+  return getPool();
 }
 
 function buildInitialSeedDatabase(): RecruitmentDatabaseSchema {
@@ -308,46 +367,103 @@ function buildInitialSeedDatabase(): RecruitmentDatabaseSchema {
   };
 }
 
-export function readRecruitmentDb(): RecruitmentDatabaseSchema {
-  const dbPath = getDbFilePath();
-  if (fs.existsSync(dbPath)) {
-    try {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      const parsed = JSON.parse(raw) as RecruitmentDatabaseSchema;
-      if (parsed && Array.isArray(parsed.positions) && parsed.positions.length > 0) {
-        globalStore.__udvrantoRecruitmentDb = parsed;
-        return parsed;
-      }
-    } catch {
-      // Fall through to seed or in-memory
-    }
-  }
+const revisions = new WeakMap<RecruitmentDatabaseSchema, string>();
 
-  if (globalStore.__udvrantoRecruitmentDb) {
-    return globalStore.__udvrantoRecruitmentDb;
+export async function readRecruitmentDb(): Promise<RecruitmentDatabaseSchema> {
+  const pool = await getRecruitmentPool();
+  const { rows: [row] } = await pool.query<{ data: RecruitmentDatabaseSchema; revision: string }>(
+    "SELECT data, revision FROM recruitment_state WHERE id = 1",
+  );
+  if (row.data.applications.some((app) => isExpired(app, Date.now()))) {
+    await purgeExpiredApplications();
+    return readRecruitmentDb();
   }
-
-  const seeded = buildInitialSeedDatabase();
-  globalStore.__udvrantoRecruitmentDb = seeded;
-  persistRecruitmentDb(seeded);
-  return seeded;
+  revisions.set(row.data, row.revision);
+  return row.data;
 }
 
-export function persistRecruitmentDb(db: RecruitmentDatabaseSchema): void {
-  globalStore.__udvrantoRecruitmentDb = db;
-  try {
-    const dbPath = getDbFilePath();
-    fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), "utf-8");
-  } catch (err) {
-    console.warn("[recruitment-store] Could not persist DB file:", err);
+export async function persistRecruitmentDb(db: RecruitmentDatabaseSchema): Promise<void> {
+  const pool = await getRecruitmentPool();
+  const result = await pool.query(
+    "UPDATE recruitment_state SET data = $1, revision = revision + 1 WHERE id = 1 AND revision = $2",
+    [db, revisions.get(db)],
+  );
+  if (!result.rowCount) {
+    throw new Error("Recruitment data changed during this operation. Please reload and retry.");
   }
+}
+
+async function updateRecruitmentDb<T>(
+  change: (db: RecruitmentDatabaseSchema, client: PoolClient) => T | Promise<T>,
+): Promise<T> {
+  const pool = await getRecruitmentPool();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: [row] } = await client.query<{ data: RecruitmentDatabaseSchema }>(
+      "SELECT data FROM recruitment_state WHERE id = 1 FOR UPDATE",
+    );
+    const result = await change(row.data, client);
+    await client.query("UPDATE recruitment_state SET data = $1, revision = revision + 1 WHERE id = 1", [row.data]);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export class RecruitmentSubmissionError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+export async function insertApplication(
+  application: StoredApplication,
+  resume: Buffer,
+  jobUpdatedAt: string | undefined,
+  audit: AuditEntry,
+) {
+  return updateRecruitmentDb(async (db, client) => {
+    if (application.jobSlug) {
+      const job = db.positions.find((item) => item.slug === application.jobSlug);
+      if (!job?.isPublished || publicJob(job).recruitmentStatus === "CLOSED") {
+        throw new RecruitmentSubmissionError("This position is no longer accepting applications.", 409);
+      }
+      if (job.departmentSlug !== application.preferredDepartmentSlug || job.updatedAt !== jobUpdatedAt) {
+        throw new RecruitmentSubmissionError("The position changed. Please reload and try again.", 409);
+      }
+    }
+    const existing = db.applications.find((item) => (
+      !item.isArchived &&
+      item.pipelineStatus !== "REJECTED" &&
+      item.email.toLowerCase() === application.email &&
+      (application.isTalentPoolGeneral
+        ? item.isTalentPoolGeneral && item.preferredDepartmentSlug === application.preferredDepartmentSlug
+        : !item.isTalentPoolGeneral && item.jobSlug === application.jobSlug)
+    ));
+    if (existing) return false;
+    if (db.applications.some((item) => item.referenceId === application.referenceId)) {
+      throw new RecruitmentSubmissionError("Please retry to generate a new application reference.", 503);
+    }
+    await client.query(
+      "INSERT INTO recruitment_resumes (name, content) VALUES ($1, $2)",
+      [application.documents[0].storedFileName, resume],
+    );
+    db.applications.unshift(application);
+    appendAuditLog(db, audit);
+    return true;
+  });
 }
 
 export function calculateActiveVacanciesCount(positions: StoredJobPosition[]): number {
   const activePositions = positions.filter(
     (p) =>
       p.isPublished &&
-      p.recruitmentStatus === "ACTIVELY_HIRING" &&
+      publicJob(p).recruitmentStatus === "ACTIVELY_HIRING" &&
       p.approvedVacancies > 0
   );
 
@@ -367,10 +483,17 @@ export function calculateActiveVacanciesCount(positions: StoredJobPosition[]): n
   return total;
 }
 
-export function getPublicCareersPayload() {
-  const db = readRecruitmentDb();
+function publicJob(job: StoredJobPosition): StoredJobPosition {
+  return isApplicationDeadlinePassed(job.applicationDeadline)
+    ? { ...job, recruitmentStatus: "CLOSED", approvedVacancies: 0 }
+    : job;
+}
+
+export async function getPublicCareersPayload() {
+  const db = await readRecruitmentDb();
   const publishedPositions = db.positions
     .filter((p) => p.isPublished)
+    .map(publicJob)
     .sort((a, b) => a.roleNumber - b.roleNumber);
 
   const activeVacanciesCount = calculateActiveVacanciesCount(publishedPositions);
@@ -396,9 +519,10 @@ export function getPublicCareersPayload() {
   };
 }
 
-export function getPublicJobBySlug(slug: string): StoredJobPosition | undefined {
-  const db = readRecruitmentDb();
-  return db.positions.find((p) => p.slug === slug && p.isPublished);
+export async function getPublicJobBySlug(slug: string): Promise<StoredJobPosition | undefined> {
+  const db = await readRecruitmentDb();
+  const job = db.positions.find((p) => p.slug === slug && p.isPublished);
+  return job ? publicJob(job) : undefined;
 }
 
 // =========================================================
@@ -429,135 +553,133 @@ export function verifyPasswordScrypt(
   }
 }
 
-export function getAdminAuthStatus(): {
-  envConfigured: boolean;
-  hasClaimedAdmin: boolean;
-  requiresFirstRunSetup: boolean;
-} {
-  const envPass = (process.env.RECRUITMENT_ADMIN_PASSWORD || "").trim();
-  const envConfigured = envPass.length > 0;
-  const db = readRecruitmentDb();
-  const hasClaimedAdmin = db.adminUsers.some((u) => u.isActive);
-  return {
-    envConfigured,
-    hasClaimedAdmin,
-    requiresFirstRunSetup: !envConfigured && !hasClaimedAdmin,
-  };
+function hashSessionToken(token: string) {
+  return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-function getSessionMap(): Map<string, AuthenticatedAdminSession> {
-  if (!globalStore.__udvrantoAdminSessions) {
-    globalStore.__udvrantoAdminSessions = new Map();
-  }
-  return globalStore.__udvrantoAdminSessions;
-}
-
-export function createAdminSession(user: {
+export async function createAdminSession(user: {
   id: string;
   email: string;
   name: string;
   role: AdminRole;
   departmentSlug: string | null;
-}): AuthenticatedAdminSession {
+}): Promise<AuthenticatedAdminSession> {
   const token = crypto.randomBytes(32).toString("hex");
-  const session: AuthenticatedAdminSession = {
-    token,
+  const data = {
     userId: user.id,
     email: user.email,
     name: user.name,
     role: user.role,
     departmentSlug: user.departmentSlug,
-    expiresAt: Date.now() + 1000 * 60 * 60 * 8, // 8 hours
+    expiresAt: Date.now() + 8 * 60 * 60 * 1000,
   };
-  getSessionMap().set(token, session);
-  return session;
+  const pool = await getRecruitmentPool();
+  await pool.query("DELETE FROM recruitment_sessions WHERE expires_at <= now()");
+  await pool.query(
+    "INSERT INTO recruitment_sessions VALUES ($1, $2, $3)",
+    [hashSessionToken(token), data, new Date(data.expiresAt)],
+  );
+  return { ...data, token };
 }
 
-export function verifyAdminSessionFromRequest(
+export async function verifyAdminSessionFromRequest(
   request: Request
-): AuthenticatedAdminSession | null {
+): Promise<AuthenticatedAdminSession | null> {
   const authHeader = request.headers.get("authorization") || "";
-  if (!authHeader.toLowerCase().startsWith("bearer ")) {
-    return null;
-  }
+  if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
+
   const token = authHeader.slice(7).trim();
   if (!token) return null;
 
-  const sessionMap = getSessionMap();
-  const session = sessionMap.get(token);
-  if (!session) return null;
-
-  if (Date.now() > session.expiresAt) {
-    sessionMap.delete(token);
-    return null;
-  }
-  return session;
+  const pool = await getRecruitmentPool();
+  const { rows } = await pool.query<{ data: Omit<AuthenticatedAdminSession, "token"> }>(
+    `SELECT sessions.data
+     FROM recruitment_sessions AS sessions
+     WHERE token_hash = $1 AND expires_at > now() AND (
+       sessions.data->>'userId' = 'env-founder-admin' OR EXISTS (
+         SELECT 1 FROM recruitment_state AS state,
+         LATERAL jsonb_array_elements(state.data->'adminUsers') AS admin_user
+         WHERE state.id = 1 AND admin_user->>'id' = sessions.data->>'userId'
+         AND admin_user->>'isActive' = 'true'
+       )
+     )`,
+    [hashSessionToken(token)],
+  );
+  return rows[0] ? { ...rows[0].data, token } : null;
 }
 
-export function revokeAdminSession(token: string): void {
-  getSessionMap().delete(token);
+export async function revokeAdminSession(token: string): Promise<void> {
+  const pool = await getRecruitmentPool();
+  await pool.query("DELETE FROM recruitment_sessions WHERE token_hash = $1", [hashSessionToken(token)]);
 }
 
-export function recordAuditLog(params: {
-  actorEmail: string;
-  actorName: string;
-  actorRole: string;
-  action: string;
-  entityType: string;
-  entityId: string;
-  summary: string;
-}): void {
-  const db = readRecruitmentDb();
+export async function toggleAdminActive(userId: string, actor: AuthenticatedAdminSession) {
+  return updateRecruitmentDb(async (db, client) => {
+    const user = db.adminUsers.find((item) => item.id === userId);
+    if (!user) return null;
+
+    user.isActive = !user.isActive;
+    user.updatedAt = new Date().toISOString();
+    if (!user.isActive) {
+      await client.query("DELETE FROM recruitment_sessions WHERE data->>'userId' = $1", [userId]);
+    }
+    appendAuditLog(db, {
+      actorEmail: actor.email,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: user.isActive ? "ADMIN_USER_ENABLED" : "ADMIN_USER_DISABLED",
+      entityType: "ADMIN_USER",
+      entityId: user.id,
+      summary: `${user.isActive ? "Enabled" : "Disabled"} ${user.role} account for ${user.name} (${user.email}).`,
+    });
+    return db.adminUsers;
+  });
+}
+
+type AuditEntry = Omit<StoredAuditLog, "id" | "createdAt">;
+
+function appendAuditLog(db: RecruitmentDatabaseSchema, entry: AuditEntry): void {
   db.auditLogs.unshift({
+    ...entry,
     id: `audit-${crypto.randomUUID()}`,
-    actorEmail: params.actorEmail,
-    actorName: params.actorName,
-    actorRole: params.actorRole,
-    action: params.action,
-    entityType: params.entityType,
-    entityId: params.entityId,
-    summary: params.summary,
     createdAt: new Date().toISOString(),
   });
-  if (db.auditLogs.length > 500) {
-    db.auditLogs = db.auditLogs.slice(0, 500);
-  }
-  persistRecruitmentDb(db);
+  db.auditLogs.length = Math.min(db.auditLogs.length, 500);
+}
+
+export async function recordAuditLog(entry: AuditEntry): Promise<void> {
+  await updateRecruitmentDb((db) => appendAuditLog(db, entry));
 }
 
 // =========================================================
 // Rate Limiting & File Confinement Validation
 // =========================================================
 
-export function checkSubmissionRateLimit(ipAddress: string): {
-  allowed: boolean;
-  retryAfterSeconds?: number;
-} {
-  if (!globalStore.__udvrantoRateLimits) {
-    globalStore.__udvrantoRateLimits = new Map();
-  }
-  const now = Date.now();
-  const windowMs = 15 * 60 * 1000; // 15 minutes
-  const maxRequests = 6;
+export async function consumeRequestLimit(
+  scope: string,
+  max: number,
+  windowSeconds: number,
+  identity = "",
+): Promise<boolean> {
+  const pool = await getRecruitmentPool();
+  const key = crypto.createHash("sha256").update(`${scope}:${identity}`).digest("hex");
+  const { rows: [row] } = await pool.query<{ attempts: number }>(
+    `INSERT INTO recruitment_rate_limits (key, attempts, expires_at)
+     VALUES ($1, 1, now() + make_interval(secs => $2))
+     ON CONFLICT (key) DO UPDATE SET
+       attempts = CASE WHEN recruitment_rate_limits.expires_at <= now() THEN 1
+         ELSE least(recruitment_rate_limits.attempts + 1, $3 + 1) END,
+       expires_at = CASE WHEN recruitment_rate_limits.expires_at <= now()
+         THEN excluded.expires_at ELSE recruitment_rate_limits.expires_at END
+     RETURNING attempts`,
+    [key, windowSeconds, max],
+  );
+  return row.attempts <= max;
+}
 
-  const existing = globalStore.__udvrantoRateLimits.get(ipAddress);
-  if (!existing || now > existing.resetAt) {
-    globalStore.__udvrantoRateLimits.set(ipAddress, {
-      count: 1,
-      resetAt: now + windowMs,
-    });
-    return { allowed: true };
-  }
-
-  if (existing.count >= maxRequests) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.ceil((existing.resetAt - now) / 1000),
-    };
-  }
-
-  existing.count += 1;
-  return { allowed: true };
+export function trustedClientIdentifier(request: Request): string | null {
+  const header = process.env.TRUSTED_CLIENT_IP_HEADER;
+  return header ? request.headers.get(header)?.split(",")[0].trim().slice(0, 128) || null : null;
 }
 
 export function validateResumeBuffer(
@@ -565,14 +687,13 @@ export function validateResumeBuffer(
   mimeType: string,
   buffer: Buffer
 ): { valid: boolean; error?: string; detectedType?: "pdf" | "docx" } {
-  const maxBytes = 5 * 1024 * 1024; // 5 MB
   if (buffer.byteLength === 0) {
     return { valid: false, error: "Uploaded resume file is empty." };
   }
-  if (buffer.byteLength > maxBytes) {
+  if (buffer.byteLength > MAX_RESUME_BYTES) {
     return {
       valid: false,
-      error: "Resume exceeds the maximum allowed file size of 5 MB.",
+      error: "Resume exceeds the maximum allowed file size of 4 MiB.",
     };
   }
 
@@ -620,79 +741,75 @@ export function validateResumeBuffer(
   return { valid: false, error: "Unsupported file format." };
 }
 
-export function savePrivateResumeFile(
-  originalFileName: string,
-  detectedType: "pdf" | "docx",
-  buffer: Buffer
-): {
-  storedFileName: string;
-  sha256Checksum: string;
-  storagePath: string;
-} {
-  const baseDir = path.resolve(getPrivateResumeDirectory());
-  const randomId = crypto.randomUUID();
-  const ext = detectedType === "pdf" ? ".pdf" : ".docx";
-  const storedFileName = `cv-${randomId}${ext}`;
-  const resolvedPath = path.resolve(baseDir, storedFileName);
-
-  // Strict path confinement check
-  if (!resolvedPath.startsWith(baseDir + path.sep)) {
-    throw new Error("Path traversal blocked.");
-  }
-
-  const sha256Checksum = crypto
-    .createHash("sha256")
-    .update(buffer)
-    .digest("hex");
-
-  fs.writeFileSync(resolvedPath, buffer);
-  return {
-    storedFileName,
-    sha256Checksum,
-    storagePath: resolvedPath,
-  };
+function isResumeFileName(name: string) {
+  return /^cv-[a-f0-9-]+\.(pdf|docx)$/i.test(name);
 }
 
-export function readPrivateResumeFile(storedFileName: string): Buffer | null {
-  // Block any directory separators or unusual file names
-  if (!/^cv-[a-f0-9-]+\.(pdf|docx)$/i.test(storedFileName)) {
-    return null;
-  }
-  const baseDir = path.resolve(getPrivateResumeDirectory());
-  const resolvedPath = path.resolve(baseDir, storedFileName);
-  if (!resolvedPath.startsWith(baseDir + path.sep)) {
-    return null;
-  }
-  if (!fs.existsSync(resolvedPath)) {
-    return null;
-  }
-  return fs.readFileSync(resolvedPath);
+export async function readPrivateResumeFile(storedFileName: string): Promise<Buffer | null> {
+  if (!isResumeFileName(storedFileName)) return null;
+  const pool = await getRecruitmentPool();
+  const { rows } = await pool.query<{ content: Buffer }>(
+    "SELECT content FROM recruitment_resumes WHERE name = $1",
+    [storedFileName],
+  );
+  return rows[0]?.content ?? null;
 }
 
-export function deletePrivateResumeFile(storedFileName: string): void {
-  if (!/^cv-[a-f0-9-]+\.(pdf|docx)$/i.test(storedFileName)) {
-    return;
-  }
-  const baseDir = path.resolve(getPrivateResumeDirectory());
-  const resolvedPath = path.resolve(baseDir, storedFileName);
-  if (!resolvedPath.startsWith(baseDir + path.sep)) {
-    return;
-  }
-  try {
-    if (fs.existsSync(resolvedPath)) {
-      fs.unlinkSync(resolvedPath);
-    }
-  } catch {
-    // ignore cleanup error
-  }
+function isExpired(app: StoredApplication, now: number): boolean {
+  return Date.parse(app.retentionExpiresAt) <= now;
 }
 
-export function activateProposedPhase(
+export async function purgeExpiredApplications(): Promise<number> {
+  const now = Date.now();
+  return updateRecruitmentDb(async (db, client) => {
+    await client.query("DELETE FROM recruitment_rate_limits WHERE expires_at <= now()");
+    const expired = db.applications.filter((app) => isExpired(app, now));
+    if (!expired.length) return 0;
+
+    const documents = expired.flatMap((app) => app.documents);
+    await client.query(
+      "DELETE FROM recruitment_resumes WHERE name = ANY($1::text[])",
+      [documents.map((doc) => doc.storedFileName)],
+    );
+    const expiredEntities = new Set([
+      ...expired.map((app) => app.id),
+      ...documents.map((doc) => doc.id),
+    ]);
+    db.applications = db.applications.filter((app) => !expiredEntities.has(app.id));
+    db.auditLogs = db.auditLogs.filter((entry) => !expiredEntities.has(entry.entityId));
+    return expired.length;
+  });
+}
+
+export async function deleteApplication(id: string, actor: AuthenticatedAdminSession) {
+  await updateRecruitmentDb(async (db, client) => {
+    const index = db.applications.findIndex((app) => app.id === id);
+    if (index < 0) return;
+    const [app] = db.applications.splice(index, 1);
+    await client.query(
+      "DELETE FROM recruitment_resumes WHERE name = ANY($1::text[])",
+      [app.documents.map((doc) => doc.storedFileName)],
+    );
+    const erasedEntities = new Set([id, ...app.documents.map((doc) => doc.id)]);
+    db.auditLogs = db.auditLogs.filter((entry) => !erasedEntities.has(entry.entityId));
+    appendAuditLog(db, {
+      actorEmail: actor.email,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "APPLICATION_PERMANENTLY_DELETED",
+      entityType: "JOB_APPLICATION",
+      entityId: id,
+      summary: `Permanently purged application ${app.referenceId} and its private files.`,
+    });
+  });
+}
+
+export async function activateProposedPhase(
   phaseId: ProposedPhaseId,
   mode: "ACTIVATE" | "REVERT_TO_TALENT_POOL",
   actor: { email: string; name: string; role: string }
-): StoredJobPosition[] {
-  const db = readRecruitmentDb();
+): Promise<StoredJobPosition[]> {
+  const db = await readRecruitmentDb();
   const phase = PROPOSED_RECRUITMENT_PHASES.find((p) => p.id === phaseId);
   if (!phase) {
     throw new Error("Invalid recruitment phase.");
@@ -715,8 +832,8 @@ export function activateProposedPhase(
     }
   }
 
-  persistRecruitmentDb(db);
-  recordAuditLog({
+  await persistRecruitmentDb(db);
+  await recordAuditLog({
     actorEmail: actor.email,
     actorName: actor.name,
     actorRole: actor.role,

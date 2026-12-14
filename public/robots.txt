@@ -22,4 +22,4 @@ Disallow: /admin/
 Disallow: /api/recruitment/admin/
 Disallow: /api/recruitment/resumes/
 
-Sitemap: https://www.udvranto.com/sitemap.xml
+Sitemap: https://udvranto.com/sitemap.xml

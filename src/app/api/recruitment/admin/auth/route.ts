@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import { readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
 import {
+  consumeRequestLimit,
   createAdminSession,
-  getAdminAuthStatus,
-  hashPasswordScrypt,
+  trustedClientIdentifier,
   persistRecruitmentDb,
   readRecruitmentDb,
   recordAuditLog,
@@ -17,12 +18,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const status = getAdminAuthStatus();
-  const currentSession = verifyAdminSessionFromRequest(request);
+  const currentSession = await verifyAdminSessionFromRequest(request);
 
   return NextResponse.json({
     ok: true,
-    ...status,
     authenticated: Boolean(currentSession),
     session: currentSession
       ? {
@@ -38,102 +37,20 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const input = await readBoundedBody(request, 8 * 1024);
+    const body = await input.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ ok: false, error: "Invalid sign-in request." }, { status: 400 });
+    }
     const action = String(body.action || "").trim();
 
     if (action === "logout") {
       const authHeader = request.headers.get("authorization") || "";
       if (authHeader.toLowerCase().startsWith("bearer ")) {
         const token = authHeader.slice(7).trim();
-        revokeAdminSession(token);
+        await revokeAdminSession(token);
       }
       return NextResponse.json({ ok: true });
-    }
-
-    if (action === "claim") {
-      const status = getAdminAuthStatus();
-      if (!status.requiresFirstRunSetup) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              "First-run administrator setup has already been completed. Please sign in with your administrator credentials.",
-          },
-          { status: 403 }
-        );
-      }
-
-      const name = String(body.name || "").trim() || "UDVRANTO Founder";
-      const email = String(body.email || "")
-        .trim()
-        .toLowerCase();
-      const password = String(body.password || "");
-
-      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return NextResponse.json(
-          { ok: false, error: "Please enter a valid administrator email address." },
-          { status: 400 }
-        );
-      }
-
-      if (!password || password.length < 8) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: "Administrator password must be at least 8 characters long.",
-          },
-          { status: 400 }
-        );
-      }
-
-      const { hash, salt } = hashPasswordScrypt(password);
-      const db = readRecruitmentDb();
-      const now = new Date().toISOString();
-      const newAdmin = {
-        id: `admin-${crypto.randomUUID()}`,
-        email,
-        name,
-        role: "FOUNDER" as const,
-        departmentSlug: null,
-        passwordHash: hash,
-        passwordSalt: salt,
-        isActive: true,
-        lastLoginAt: now,
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      db.adminUsers.push(newAdmin);
-      persistRecruitmentDb(db);
-
-      recordAuditLog({
-        actorEmail: email,
-        actorName: name,
-        actorRole: "FOUNDER",
-        action: "FIRST_RUN_ADMIN_CLAIMED",
-        entityType: "ADMIN_USER",
-        entityId: newAdmin.id,
-        summary: `Initialized first-run Founder recruitment administrator account (${email}).`,
-      });
-
-      const session = createAdminSession({
-        id: newAdmin.id,
-        email: newAdmin.email,
-        name: newAdmin.name,
-        role: newAdmin.role,
-        departmentSlug: null,
-      });
-
-      return NextResponse.json({
-        ok: true,
-        token: session.token,
-        user: {
-          email: session.email,
-          name: session.name,
-          role: session.role,
-          departmentSlug: session.departmentSlug,
-        },
-      });
     }
 
     if (action === "login") {
@@ -156,6 +73,16 @@ export async function POST(request: Request) {
         .trim()
         .toLowerCase();
 
+      const client = trustedClientIdentifier(request);
+      if (!(await consumeRequestLimit("login", 100, 900)) ||
+        (client && !(await consumeRequestLimit("login-client", 20, 900, client))) ||
+        !(await consumeRequestLimit("login-account", 8, 900, emailInput || envEmail))) {
+        return NextResponse.json(
+          { ok: false, error: "Too many sign-in attempts. Try again in 15 minutes." },
+          { status: 429, headers: { "Retry-After": "900" } },
+        );
+      }
+
       // 1. Check environment-configured Founder account first (timing-safe comparison)
       if (envPassword.length > 0) {
         const inputHash = crypto
@@ -170,7 +97,7 @@ export async function POST(request: Request) {
         const emailMatchesEnv = !emailInput || emailInput === envEmail;
 
         if (passwordMatchesEnv && emailMatchesEnv) {
-          const session = createAdminSession({
+          const session = await createAdminSession({
             id: "env-founder-admin",
             email: envEmail,
             name: "Founder / Super Admin",
@@ -178,7 +105,7 @@ export async function POST(request: Request) {
             departmentSlug: null,
           });
 
-          recordAuditLog({
+          await recordAuditLog({
             actorEmail: envEmail,
             actorName: "Founder / Super Admin",
             actorRole: "FOUNDER",
@@ -202,7 +129,7 @@ export async function POST(request: Request) {
       }
 
       // 2. Check database-stored RBAC accounts (FOUNDER, HR_ADMIN, DEPARTMENT_LEAD)
-      const db = readRecruitmentDb();
+      const db = await readRecruitmentDb();
       const matchedUser = db.adminUsers.find(
         (u) =>
           u.isActive &&
@@ -218,9 +145,9 @@ export async function POST(request: Request) {
         )
       ) {
         matchedUser.lastLoginAt = new Date().toISOString();
-        persistRecruitmentDb(db);
+        await persistRecruitmentDb(db);
 
-        const session = createAdminSession({
+        const session = await createAdminSession({
           id: matchedUser.id,
           email: matchedUser.email,
           name: matchedUser.name,
@@ -228,7 +155,7 @@ export async function POST(request: Request) {
           departmentSlug: matchedUser.departmentSlug,
         });
 
-        recordAuditLog({
+        await recordAuditLog({
           actorEmail: matchedUser.email,
           actorName: matchedUser.name,
           actorRole: matchedUser.role,
@@ -261,6 +188,9 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   } catch (err) {
+    if (err instanceof RequestBodyTooLarge) {
+      return NextResponse.json({ ok: false, error: "Sign-in request is too large." }, { status: 413 });
+    }
     console.error("[api/recruitment/admin/auth] Error:", err);
     return NextResponse.json(
       { ok: false, error: "Authentication service error." },

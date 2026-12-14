@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
+import { consumeRequestLimit, trustedClientIdentifier } from "@/lib/recruitment-store";
+import { readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
 /**
  * Contact form submission endpoint.
@@ -14,9 +16,7 @@ import { Resend } from "resend";
  *   CONTACT_FROM="UDVRANTO <noreply@udvranto.com>" // optional override for the From: header
  *   CONTACT_INBOX="hello@udvranto.com"      // optional override for the To: header
  *
- * Without RESEND_API_KEY set, the endpoint still validates the payload, logs it
- * server-side, and returns success — so you can test the form in dev without
- * a Resend account. In production, set RESEND_API_KEY to actually deliver mail.
+ * Set RESEND_API_KEY to enable delivery.
  *
  * NOTE: The "from" address must be on a domain you have verified in Resend.
  *   - For testing without verifying a domain, use "onboarding@resend.dev"
@@ -48,8 +48,19 @@ function getResend(): Resend | null {
 export async function POST(request: Request) {
   let body: ContactPayload;
   try {
-    body = (await request.json()) as ContactPayload;
-  } catch {
+    const boundedBody = await readBoundedBody(request, 16 * 1024);
+    const input = await boundedBody.json();
+    if (!input || typeof input !== "object" || Array.isArray(input) ||
+      ["name", "email", "company", "budget", "message", "website"].some(
+        (key) => input[key] !== undefined && typeof input[key] !== "string",
+      )) {
+      return NextResponse.json({ ok: false, error: "Invalid contact fields." }, { status: 400 });
+    }
+    body = input;
+  } catch (error) {
+    if (error instanceof RequestBodyTooLarge) {
+      return NextResponse.json({ ok: false, error: "Inquiry is too large." }, { status: 413 });
+    }
     return NextResponse.json(
       { ok: false, error: "Invalid JSON body" },
       { status: 400 }
@@ -89,9 +100,6 @@ export async function POST(request: Request) {
     process.env.CONTACT_FROM ?? "UDVRANTO <noreply@udvranto.com>";
 
   const payload = {
-    to: inbox,
-    from: email,
-    replyTo: email,
     subject: `New project inquiry from ${name}${
       body.company ? ` (${body.company})` : ""
     }`,
@@ -108,12 +116,18 @@ export async function POST(request: Request) {
 
   const resend = getResend();
   if (!resend) {
-    // Dev fallback — log the lead so nothing is lost.
-    console.log("[contact] RESEND_API_KEY not set — logging inquiry:", payload);
-    return NextResponse.json({ ok: true }, { status: 200 });
+    return NextResponse.json({ ok: false, error: "Email delivery is unavailable." }, { status: 503 });
   }
 
   try {
+    const client = trustedClientIdentifier(request);
+    if (!(await consumeRequestLimit("contact", 60, 900)) ||
+      (client && !(await consumeRequestLimit("contact-client", 6, 900, client)))) {
+      return NextResponse.json(
+        { ok: false, error: "Too many inquiries. Try again shortly." },
+        { status: 429, headers: { "Retry-After": "900" } },
+      );
+    }
     const { error } = await resend.emails.send({
       from: fromAddress,
       to: inbox,
@@ -123,15 +137,14 @@ export async function POST(request: Request) {
     });
 
     if (error) {
-      console.error("[contact] Resend returned error:", error);
-      // Don't expose the error to the visitor — we still got the lead in logs.
-      return NextResponse.json({ ok: true }, { status: 200 });
+      console.error("[contact] Resend rejected inquiry", error.name);
+      return NextResponse.json({ ok: false, error: "Email delivery failed." }, { status: 502 });
     }
 
     return NextResponse.json({ ok: true }, { status: 200 });
-  } catch (err) {
-    console.error("[contact] Failed to send via Resend:", err);
-    return NextResponse.json({ ok: true }, { status: 200 });
+  } catch {
+    console.error("[contact] Email provider request failed");
+    return NextResponse.json({ ok: false, error: "Email delivery failed." }, { status: 502 });
   }
 }
 

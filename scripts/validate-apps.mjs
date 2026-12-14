@@ -1,11 +1,12 @@
-import { APPS, PRIVACY_BASE_URL } from "../src/data/apps.ts";
+import { statSync } from "node:fs";
+import { APPS, hasValidIcon, hasValidPlayStoreUrl, isTodoValue, PRIVACY_BASE_URL } from "../src/data/apps.ts";
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const TODO_RE = /\btodo\b/i;
+const publicDir = new URL("../public/", import.meta.url);
 
 function collectTodoPaths(value, path, out) {
   if (typeof value === "string") {
-    if (TODO_RE.test(value)) {
+    if (isTodoValue(value)) {
       out.push(`${path} = ${JSON.stringify(value)}`);
     }
     return;
@@ -24,7 +25,6 @@ function collectTodoPaths(value, path, out) {
 }
 
 const errors = [];
-const warnings = [];
 const seenSlugs = new Set();
 
 for (const app of APPS) {
@@ -49,17 +49,17 @@ for (const app of APPS) {
     const todoHits = [];
     collectTodoPaths(app, "", todoHits);
     if (todoHits.length > 0) {
-      warnings.push(
-        `[${app.slug}] Live app still contains unconfirmed TODO fields (hidden safely in UI until updated):\n    - ${todoHits.join("\n    - ")}`
-      );
+      errors.push(`[${app.slug}] Live app contains placeholders: ${todoHits.join(", ")}`);
     }
-  }
-}
-
-if (warnings.length > 0) {
-  console.warn("\n[apps-check] Notice for src/data/apps.ts:");
-  for (const warn of warnings) {
-    console.warn(`  ! ${warn}`);
+    if (!hasValidPlayStoreUrl(app)) {
+      errors.push(`[${app.slug}] Live app needs a Google Play listing URL.`);
+    }
+    if (!hasValidIcon(app) || !statSync(new URL(app.icon.slice(1), publicDir), { throwIfNoEntry: false })?.isFile()) {
+      errors.push(`[${app.slug}] Live app needs an icon file under public/.`);
+    }
+    if (app.features.filter(({ title, text }) => title.trim() && text.trim() && !isTodoValue(title) && !isTodoValue(text)).length < 3) {
+      errors.push(`[${app.slug}] Live app needs at least three complete features.`);
+    }
   }
 }
 

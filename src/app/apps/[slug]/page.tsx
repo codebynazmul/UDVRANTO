@@ -263,13 +263,6 @@ export default async function AppDetailPage({ params }: AppDetailPageProps) {
                         <ExternalLink className="h-4 w-4" aria-hidden="true" />
                       </a>
                     </Button>
-                  ) : app.status === "live" ? (
-                    <span
-                      aria-disabled="true"
-                      className="inline-flex items-center gap-2 rounded-lg border border-amber-400/30 bg-amber-500/15 px-5 py-3 text-sm font-medium text-amber-200 cursor-not-allowed select-none"
-                    >
-                      Get it on Google Play ({app.playStoreUrl ?? "TODO: confirm"})
-                    </span>
                   ) : (
                     <span
                       aria-disabled="true"
@@ -320,7 +313,7 @@ export default async function AppDetailPage({ params }: AppDetailPageProps) {
         </section>
 
         {/* Features */}
-        <section
+        {app.features.length > 0 && <section
           aria-labelledby="app-features-heading"
           className="bg-section-soft py-14 lg:py-20 border-t border-slate-100"
         >
@@ -373,7 +366,7 @@ export default async function AppDetailPage({ params }: AppDetailPageProps) {
               ))}
             </div>
           </div>
-        </section>
+        </section>}
 
         {/* Screenshots — rendered only if screenshots exist */}
         {app.screenshots.length > 0 && (

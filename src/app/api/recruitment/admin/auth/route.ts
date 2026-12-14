@@ -1,8 +1,11 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import { readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
 import {
+  consumeRequestLimit,
   createAdminSession,
+  trustedClientIdentifier,
   persistRecruitmentDb,
   readRecruitmentDb,
   recordAuditLog,
@@ -34,7 +37,11 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const input = await readBoundedBody(request, 8 * 1024);
+    const body = await input.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ ok: false, error: "Invalid sign-in request." }, { status: 400 });
+    }
     const action = String(body.action || "").trim();
 
     if (action === "logout") {
@@ -65,6 +72,16 @@ export async function POST(request: Request) {
       )
         .trim()
         .toLowerCase();
+
+      const client = trustedClientIdentifier(request);
+      if (!(await consumeRequestLimit("login", 100, 900)) ||
+        (client && !(await consumeRequestLimit("login-client", 20, 900, client))) ||
+        !(await consumeRequestLimit("login-account", 8, 900, emailInput || envEmail))) {
+        return NextResponse.json(
+          { ok: false, error: "Too many sign-in attempts. Try again in 15 minutes." },
+          { status: 429, headers: { "Retry-After": "900" } },
+        );
+      }
 
       // 1. Check environment-configured Founder account first (timing-safe comparison)
       if (envPassword.length > 0) {
@@ -171,6 +188,9 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   } catch (err) {
+    if (err instanceof RequestBodyTooLarge) {
+      return NextResponse.json({ ok: false, error: "Sign-in request is too large." }, { status: 413 });
+    }
     console.error("[api/recruitment/admin/auth] Error:", err);
     return NextResponse.json(
       { ok: false, error: "Authentication service error." },

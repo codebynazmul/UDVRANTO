@@ -54,3 +54,8 @@ Schedule a daily GET request to `/api/recruitment/maintenance` with
 `Authorization: Bearer <CRON_SECRET>` and set the same `CRON_SECRET` on the
 deployment. This purges expired applications and their CVs when the site is
 idle. Recruitment reads also purge expired records before serving them.
+
+The public upload limit is 4 MiB per CV. Optional per-client request limits
+use `TRUSTED_CLIENT_IP_HEADER` only when your ingress overwrites that header
+with the client IP before forwarding requests. Shared limits still apply
+when the header is unset.

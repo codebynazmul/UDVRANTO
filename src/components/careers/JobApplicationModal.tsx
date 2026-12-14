@@ -1,5 +1,6 @@
 "use client";
 
+import { MAX_RESUME_BYTES } from "@/lib/request-body";
 import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
@@ -147,9 +148,9 @@ export function JobApplicationModal({
       return;
     }
 
-    if (file.size > 5 * 1024 * 1024) {
+    if (file.size > MAX_RESUME_BYTES) {
       setErrorMsg(
-        "Resume file exceeds the 5 MB maximum size limit. Please compress or upload a smaller PDF/DOCX file."
+        "Resume file exceeds the 4 MiB maximum size limit. Please compress or upload a smaller PDF/DOCX file."
       );
       e.target.value = "";
       setResumeFile(null);
@@ -164,7 +165,7 @@ export function JobApplicationModal({
     setErrorMsg(null);
 
     if (!resumeFile) {
-      setErrorMsg("Please attach your Resume / CV (PDF or DOCX, max 5 MB).");
+      setErrorMsg("Please attach your Resume / CV (PDF or DOCX, max 4 MiB).");
       return;
     }
     if (!dataProcessingConsent) {
@@ -715,7 +716,7 @@ export function JobApplicationModal({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-300">
-                    Resume / CV Upload (PDF or DOCX, max 5 MB){" "}
+                    Resume / CV Upload (PDF or DOCX, max 4 MiB){" "}
                     <span className="text-rose-400">*</span>
                   </label>
                   <label
@@ -737,7 +738,7 @@ export function JobApplicationModal({
                           Click to select your Resume / CV
                         </div>
                         <div className="text-xs text-slate-400">
-                          Accepted formats: .pdf or .docx · Maximum file size: 5 MB · Stored in private encrypted HR storage
+                          Accepted formats: .pdf or .docx · Maximum file size: 4 MiB · Stored in private encrypted HR storage
                         </div>
                       </div>
                     )}

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Pool, type PoolClient } from "pg";
 import { isApplicationDeadlinePassed } from "./recruitment-deadline";
+import { MAX_RESUME_BYTES } from "./request-body";
 
 import {
   DEFAULT_SCREENING_QUESTIONS,
@@ -213,7 +214,6 @@ export interface AuthenticatedAdminSession {
 const globalStore = globalThis as typeof globalThis & {
   recruitmentPool?: Pool;
   recruitmentReady?: Promise<void>;
-  __udvrantoRateLimits?: Map<string, { count: number; resetAt: number }>;
 };
 
 function getPool(): Pool {
@@ -247,7 +247,13 @@ async function initializeRecruitmentStorage() {
         token_hash text PRIMARY KEY,
         data jsonb NOT NULL,
         expires_at timestamptz NOT NULL
-      )
+      );
+      CREATE TABLE IF NOT EXISTS recruitment_rate_limits (
+        key text PRIMARY KEY,
+        attempts integer NOT NULL,
+        expires_at timestamptz NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS recruitment_rate_limits_expiry ON recruitment_rate_limits (expires_at)
     `);
     const state = await client.query("SELECT 1 FROM recruitment_state WHERE id = 1");
     if (!state.rowCount) {
@@ -639,35 +645,31 @@ export async function recordAuditLog(entry: AuditEntry): Promise<void> {
 // Rate Limiting & File Confinement Validation
 // =========================================================
 
-export function checkSubmissionRateLimit(ipAddress: string): {
-  allowed: boolean;
-  retryAfterSeconds?: number;
-} {
-  if (!globalStore.__udvrantoRateLimits) {
-    globalStore.__udvrantoRateLimits = new Map();
-  }
-  const now = Date.now();
-  const windowMs = 15 * 60 * 1000; // 15 minutes
-  const maxRequests = 6;
+export async function consumeRequestLimit(
+  scope: string,
+  max: number,
+  windowSeconds: number,
+  identity = "",
+): Promise<boolean> {
+  const pool = await getRecruitmentPool();
+  const key = crypto.createHash("sha256").update(`${scope}:${identity}`).digest("hex");
+  const { rows: [row] } = await pool.query<{ attempts: number }>(
+    `INSERT INTO recruitment_rate_limits (key, attempts, expires_at)
+     VALUES ($1, 1, now() + make_interval(secs => $2))
+     ON CONFLICT (key) DO UPDATE SET
+       attempts = CASE WHEN recruitment_rate_limits.expires_at <= now() THEN 1
+         ELSE least(recruitment_rate_limits.attempts + 1, $3 + 1) END,
+       expires_at = CASE WHEN recruitment_rate_limits.expires_at <= now()
+         THEN excluded.expires_at ELSE recruitment_rate_limits.expires_at END
+     RETURNING attempts`,
+    [key, windowSeconds, max],
+  );
+  return row.attempts <= max;
+}
 
-  const existing = globalStore.__udvrantoRateLimits.get(ipAddress);
-  if (!existing || now > existing.resetAt) {
-    globalStore.__udvrantoRateLimits.set(ipAddress, {
-      count: 1,
-      resetAt: now + windowMs,
-    });
-    return { allowed: true };
-  }
-
-  if (existing.count >= maxRequests) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.ceil((existing.resetAt - now) / 1000),
-    };
-  }
-
-  existing.count += 1;
-  return { allowed: true };
+export function trustedClientIdentifier(request: Request): string | null {
+  const header = process.env.TRUSTED_CLIENT_IP_HEADER;
+  return header ? request.headers.get(header)?.split(",")[0].trim().slice(0, 128) || null : null;
 }
 
 export function validateResumeBuffer(
@@ -675,14 +677,13 @@ export function validateResumeBuffer(
   mimeType: string,
   buffer: Buffer
 ): { valid: boolean; error?: string; detectedType?: "pdf" | "docx" } {
-  const maxBytes = 5 * 1024 * 1024; // 5 MB
   if (buffer.byteLength === 0) {
     return { valid: false, error: "Uploaded resume file is empty." };
   }
-  if (buffer.byteLength > maxBytes) {
+  if (buffer.byteLength > MAX_RESUME_BYTES) {
     return {
       valid: false,
-      error: "Resume exceeds the maximum allowed file size of 5 MB.",
+      error: "Resume exceeds the maximum allowed file size of 4 MiB.",
     };
   }
 
@@ -751,6 +752,7 @@ function isExpired(app: StoredApplication, now: number): boolean {
 export async function purgeExpiredApplications(): Promise<number> {
   const now = Date.now();
   return updateRecruitmentDb(async (db, client) => {
+    await client.query("DELETE FROM recruitment_rate_limits WHERE expires_at <= now()");
     const expired = db.applications.filter((app) => isExpired(app, now));
     if (!expired.length) return 0;
 

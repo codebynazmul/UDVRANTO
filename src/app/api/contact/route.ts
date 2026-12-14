@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
+import { consumeRequestLimit, trustedClientIdentifier } from "@/lib/recruitment-store";
+import { readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
 /**
  * Contact form submission endpoint.
@@ -46,7 +48,8 @@ function getResend(): Resend | null {
 export async function POST(request: Request) {
   let body: ContactPayload;
   try {
-    const input = await request.json();
+    const body = await readBoundedBody(request, 16 * 1024);
+    const input = await body.json();
     if (!input || typeof input !== "object" || Array.isArray(input) ||
       ["name", "email", "company", "budget", "message", "website"].some(
         (key) => input[key] !== undefined && typeof input[key] !== "string",
@@ -54,7 +57,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, error: "Invalid contact fields." }, { status: 400 });
     }
     body = input;
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestBodyTooLarge) {
+      return NextResponse.json({ ok: false, error: "Inquiry is too large." }, { status: 413 });
+    }
     return NextResponse.json(
       { ok: false, error: "Invalid JSON body" },
       { status: 400 }
@@ -114,6 +120,14 @@ export async function POST(request: Request) {
   }
 
   try {
+    const client = trustedClientIdentifier(request);
+    if (!(await consumeRequestLimit("contact", 60, 900)) ||
+      (client && !(await consumeRequestLimit("contact-client", 6, 900, client)))) {
+      return NextResponse.json(
+        { ok: false, error: "Too many inquiries. Try again shortly." },
+        { status: 429, headers: { "Retry-After": "900" } },
+      );
+    }
     const { error } = await resend.emails.send({
       from: fromAddress,
       to: inbox,

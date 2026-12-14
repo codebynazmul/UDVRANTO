@@ -1,13 +1,15 @@
 import crypto from "node:crypto";
 import { after, NextResponse } from "next/server";
 import { isApplicationDeadlinePassed } from "@/lib/recruitment-deadline";
+import { MAX_APPLICATION_BYTES, MAX_RESUME_BYTES, readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
 import {
   sendCandidateConfirmationEmail,
   sendHrNewApplicationNotification,
 } from "@/lib/recruitment-mail";
 import {
-  checkSubmissionRateLimit,
+  consumeRequestLimit,
+  trustedClientIdentifier,
   insertApplication,
   readRecruitmentDb,
   RecruitmentSubmissionError,
@@ -60,25 +62,20 @@ function generateReferenceId(): string {
 
 export async function POST(request: Request) {
   try {
-    const forwardedFor = request.headers.get("x-forwarded-for");
-    const ipAddress = forwardedFor
-      ? forwardedFor.split(",")[0].trim()
-      : "127.0.0.1";
-
-    const rateCheck = checkSubmissionRateLimit(ipAddress);
-    if (!rateCheck.allowed) {
+    const client = trustedClientIdentifier(request);
+    if (!(await consumeRequestLimit("apply", 60, 900)) ||
+      (client && !(await consumeRequestLimit("apply-client", 6, 900, client)))) {
       return NextResponse.json(
-        {
-          ok: false,
-          error: `Too many application submissions from your network. Please wait ${
-            rateCheck.retryAfterSeconds ?? 60
-          } seconds before trying again.`,
-        },
-        { status: 429 }
+        { ok: false, error: "Too many submission attempts. Please try again shortly." },
+        { status: 429, headers: { "Retry-After": "900" } },
       );
     }
 
-    const formData = await request.formData();
+    const body = await readBoundedBody(request, MAX_APPLICATION_BYTES);
+    const formData = await body.formData().catch(() => null);
+    if (!formData) {
+      return NextResponse.json({ ok: false, error: "Invalid application form." }, { status: 400 });
+    }
 
     // Bot protection honeypot check
     const honeypot = String(formData.get("companyWebsiteTrap") || "").trim();
@@ -292,12 +289,13 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           ok: false,
-          error: "Please upload your Resume / CV in PDF or DOCX format (max 5 MB).",
+          error: "Please upload your Resume / CV in PDF or DOCX format (max 4 MiB).",
         },
         { status: 400 }
       );
     }
 
+    if (resumeFile.size > MAX_RESUME_BYTES) throw new RequestBodyTooLarge();
     const arrayBuf = await resumeFile.arrayBuffer();
     const resumeBuffer = Buffer.from(arrayBuf);
     const validation = validateResumeBuffer(
@@ -465,6 +463,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ ok: true }, { status: 202 });
   } catch (err) {
+    if (err instanceof RequestBodyTooLarge) {
+      return NextResponse.json({ ok: false, error: "The application is too large. CVs can be up to 4 MiB." }, { status: 413 });
+    }
     if (err instanceof RecruitmentSubmissionError) {
       return NextResponse.json({ ok: false, error: err.message }, { status: err.status });
     }

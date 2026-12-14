@@ -416,6 +416,9 @@ export async function insertApplication(
       if (!job?.isPublished || job.recruitmentStatus === "CLOSED") {
         throw new RecruitmentSubmissionError("This position is no longer accepting applications.", 409);
       }
+      if (job.departmentSlug !== application.preferredDepartmentSlug) {
+        throw new RecruitmentSubmissionError("The position changed. Please reload and try again.", 409);
+      }
     }
     const existing = db.applications.find((item) => (
       !item.isArchived &&

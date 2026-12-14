@@ -169,12 +169,6 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    if (!preferredDepartmentSlug) {
-      return NextResponse.json(
-        { ok: false, error: "Please select a department." },
-        { status: 400 }
-      );
-    }
     if (!experienceLevel) {
       return NextResponse.json(
         { ok: false, error: "Please select your years of experience." },
@@ -254,7 +248,7 @@ export async function POST(request: Request) {
     }
 
     const db = await readRecruitmentDb();
-    const matchedJob = jobSlug
+    const matchedJob = !isTalentPoolGeneral && jobSlug
       ? db.positions.find((p) => p.slug === jobSlug && p.isPublished)
       : undefined;
 
@@ -274,6 +268,13 @@ export async function POST(request: Request) {
         },
         { status: 400 }
       );
+    }
+
+    const department = db.departments.find(
+      (item) => item.slug === (matchedJob?.departmentSlug ?? preferredDepartmentSlug),
+    );
+    if (!department) {
+      return NextResponse.json({ ok: false, error: "Please select a valid department." }, { status: 400 });
     }
 
     const isTalentPoolSubmission =
@@ -337,17 +338,6 @@ export async function POST(request: Request) {
       parsedScreeningAnswers = [];
     }
 
-    const deptObj =
-      db.departments.find((d) => d.slug === preferredDepartmentSlug) ||
-      (matchedJob
-        ? db.departments.find((d) => d.slug === matchedJob.departmentSlug)
-        : undefined);
-
-    const departmentName =
-      deptObj?.name || matchedJob?.departmentName || "General Studio";
-    const departmentSlug =
-      deptObj?.slug || matchedJob?.departmentSlug || preferredDepartmentSlug;
-
     const initialStatus = isTalentPoolGeneral
       ? "TALENT_POOL"
       : "APPLICATION_RECEIVED";
@@ -384,8 +374,8 @@ export async function POST(request: Request) {
       jobPositionId: matchedJob ? matchedJob.id : null,
       jobSlug: matchedJob ? matchedJob.slug : null,
       appliedPositionTitle,
-      preferredDepartmentSlug: departmentSlug,
-      preferredDepartmentName: departmentName,
+      preferredDepartmentSlug: department.slug,
+      preferredDepartmentName: department.name,
       isTalentPoolGeneral,
       areaOfExpertise,
       fullName,
@@ -458,7 +448,7 @@ export async function POST(request: Request) {
       sendHrNewApplicationNotification({
         candidateName: fullName,
         positionTitle: appliedPositionTitle,
-        departmentName,
+        departmentName: department.name,
         referenceId,
         isTalentPool: isTalentPoolSubmission,
       }),

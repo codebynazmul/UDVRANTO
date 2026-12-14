@@ -218,7 +218,7 @@ export async function POST(request: Request) {
         app.assignedLeadId = null;
         app.assignedLeadName = null;
       } else {
-        const matchedLead = db.adminUsers.find((u) => u.id === leadId);
+        const matchedLead = db.adminUsers.find((u) => u.id === leadId && u.isActive && u.role === "DEPARTMENT_LEAD");
         if (!matchedLead) {
           return NextResponse.json(
             { ok: false, error: "Selected reviewer account not found." },

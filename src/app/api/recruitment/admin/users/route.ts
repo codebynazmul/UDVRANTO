@@ -80,7 +80,7 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      if (role === "DEPARTMENT_LEAD" && !departmentSlug) {
+      if (role === "DEPARTMENT_LEAD" && !db.departments.some((department) => department.slug === departmentSlug)) {
         return NextResponse.json(
           {
             ok: false,

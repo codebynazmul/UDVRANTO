@@ -1,64 +1,85 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { getBasicChatReply } from "@/lib/chat-help";
 
-type Msg = { role: "user" | "assistant"; content: string };
+type Message = { role: "user" | "assistant"; content: string };
 
 export default function ChatWidget() {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [messages, setMessages] = useState<Msg[]>([
-    {
-      role: "assistant",
-      content: "Hi! Ask me about our services or your project idea.",
-    },
-  ]);
+  const [pending, setPending] = useState<Message[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [notice, setNotice] = useState("");
+  const currentRequest = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    if (open) endRef.current?.scrollIntoView({ block: "nearest" });
+  }, [messages, pending, open]);
+
+  useEffect(() => () => currentRequest.current?.abort(), []);
 
   async function send() {
-    const text = input.trim();
-    if (!text || loading) return;
+    const question = input.trim();
+    if (!question || currentRequest.current) return;
 
-    const next: Msg[] = [...messages, { role: "user", content: text }];
-    setMessages([...next, { role: "assistant", content: "" }]);
+    const request = new AbortController();
+    const deadline = AbortSignal.timeout(24_000);
+    currentRequest.current = request;
+    const userMessage: Message = { role: "user", content: question };
+    const next = [...messages, userMessage];
+    setPending([userMessage]);
     setInput("");
-    setLoading(true);
+    setNotice("");
 
+    let reply = "";
     try {
-      const res = await fetch("/api/chat", {
+      const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: next.slice(-10) }),
+        body: JSON.stringify({ messages: next.slice(-9) }),
+        signal: AbortSignal.any([request.signal, deadline]),
       });
-      if (!res.ok || !res.body) throw new Error("Request failed");
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let reply = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        reply += decoder.decode(value, { stream: true });
-        setMessages([...next, { role: "assistant", content: reply }]);
+      if (response.status === 429) {
+        setInput((draft) => draft || question);
+        setNotice("The assistant is at its request limit. Try again in a minute.");
+        return;
       }
+      if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/plain")) {
+        throw new Error("Chat unavailable");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          reply += decoder.decode(value, { stream: true });
+          setPending([userMessage, { role: "assistant", content: reply }]);
+        }
+        reply += decoder.decode();
+      } finally {
+        reader.releaseLock();
+      }
+      setMessages([...next, { role: "assistant", content: reply.trim() ? reply : getBasicChatReply(question) }]);
     } catch {
-      setMessages([
-        ...next,
-        {
+      if (request.signal.aborted) {
+        setInput((draft) => draft || question);
+      } else {
+        setMessages([...next, {
           role: "assistant",
-          content: "Sorry, I couldn't respond. Please email hello@udvranto.com.",
-        },
-      ]);
+          content: reply.trim()
+            ? `${reply}\n\nThis reply was interrupted. You can ask again or email hello@udvranto.com.`
+            : getBasicChatReply(question),
+        }]);
+      }
     } finally {
-      setLoading(false);
+      currentRequest.current = null;
+      setPending([]);
     }
   }
 
@@ -66,6 +87,7 @@ export default function ChatWidget() {
     <>
       <Button
         onClick={() => setOpen(!open)}
+        aria-expanded={open}
         className="fixed bottom-5 right-5 z-50 rounded-full shadow-lg"
       >
         {open ? "Close" : "Ask AI"}
@@ -74,32 +96,47 @@ export default function ChatWidget() {
       {open && (
         <div className="fixed bottom-20 right-5 z-50 flex h-[28rem] w-80 flex-col rounded-2xl border bg-background text-foreground shadow-xl">
           <div className="flex-1 space-y-2 overflow-y-auto p-3 text-sm">
-            {messages.map((m, i) => (
+            <div className="max-w-[85%] whitespace-pre-wrap rounded-xl bg-muted px-3 py-2">
+              Hi! Ask me about our services or your project idea.
+            </div>
+            {[...messages, ...pending].map((message, index) => (
               <div
-                key={i}
+                key={index}
                 className={`max-w-[85%] whitespace-pre-wrap rounded-xl px-3 py-2 ${
-                  m.role === "user"
-                    ? "ml-auto bg-primary text-primary-foreground"
-                    : "bg-muted"
+                  message.role === "user" ? "ml-auto bg-primary text-primary-foreground" : "bg-muted"
                 }`}
               >
-                {m.content || "…"}
+                {message.content}
               </div>
             ))}
+            <div role="status" className="text-muted-foreground">
+              {notice || (pending.length === 1 ? "Waiting for a reply…" : "")}
+            </div>
             <div ref={endRef} />
           </div>
-          <div className="flex gap-2 border-t p-2">
+          <form className="flex gap-2 border-t p-2" onSubmit={(event) => { event.preventDefault(); void send(); }}>
             <Input
               maxLength={2000}
-        value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && send()}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              aria-label="Your message"
               placeholder="Type a message…"
             />
-            <Button onClick={send} disabled={loading}>
-              Send
-            </Button>
-          </div>
+            {pending.length ? (
+              <Button
+                key="stop"
+                type="button"
+                onClick={(event) => {
+                  event.preventDefault();
+                  currentRequest.current?.abort();
+                }}
+              >
+                Stop
+              </Button>
+            ) : (
+              <Button key="send" type="submit" disabled={!input.trim()}>Send</Button>
+            )}
+          </form>
         </div>
       )}
     </>

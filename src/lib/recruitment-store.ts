@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 
 import {
   DEFAULT_SCREENING_QUESTIONS,
@@ -237,6 +237,7 @@ async function initializeRecruitmentStorage() {
         id integer PRIMARY KEY CHECK (id = 1),
         data jsonb NOT NULL
       );
+      ALTER TABLE recruitment_state ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0;
       CREATE TABLE IF NOT EXISTS recruitment_resumes (
         name text PRIMARY KEY,
         content bytea NOT NULL
@@ -268,7 +269,7 @@ async function initializeRecruitmentStorage() {
           }
         }
       }
-      await client.query("INSERT INTO recruitment_state VALUES (1, $1)", [db]);
+      await client.query("INSERT INTO recruitment_state (id, data) VALUES (1, $1)", [db]);
     }
     await client.query("COMMIT");
   } catch (error) {
@@ -350,17 +351,92 @@ function buildInitialSeedDatabase(): RecruitmentDatabaseSchema {
   };
 }
 
+const revisions = new WeakMap<RecruitmentDatabaseSchema, string>();
+
 export async function readRecruitmentDb(): Promise<RecruitmentDatabaseSchema> {
   const pool = await getRecruitmentPool();
-  const { rows } = await pool.query<{ data: RecruitmentDatabaseSchema }>(
-    "SELECT data FROM recruitment_state WHERE id = 1",
+  const { rows: [row] } = await pool.query<{ data: RecruitmentDatabaseSchema; revision: string }>(
+    "SELECT data, revision FROM recruitment_state WHERE id = 1",
   );
-  return rows[0].data;
+  revisions.set(row.data, row.revision);
+  return row.data;
 }
 
 export async function persistRecruitmentDb(db: RecruitmentDatabaseSchema): Promise<void> {
   const pool = await getRecruitmentPool();
-  await pool.query("UPDATE recruitment_state SET data = $1 WHERE id = 1", [db]);
+  const result = await pool.query(
+    "UPDATE recruitment_state SET data = $1, revision = revision + 1 WHERE id = 1 AND revision = $2",
+    [db, revisions.get(db)],
+  );
+  if (!result.rowCount) {
+    throw new Error("Recruitment data changed during this operation. Please reload and retry.");
+  }
+}
+
+async function updateRecruitmentDb<T>(
+  change: (db: RecruitmentDatabaseSchema, client: PoolClient) => T | Promise<T>,
+): Promise<T> {
+  const pool = await getRecruitmentPool();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: [row] } = await client.query<{ data: RecruitmentDatabaseSchema }>(
+      "SELECT data FROM recruitment_state WHERE id = 1 FOR UPDATE",
+    );
+    const result = await change(row.data, client);
+    await client.query("UPDATE recruitment_state SET data = $1, revision = revision + 1 WHERE id = 1", [row.data]);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export class RecruitmentSubmissionError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+export async function insertApplication(
+  application: StoredApplication,
+  resume: Buffer,
+  audit: AuditEntry,
+) {
+  await updateRecruitmentDb(async (db, client) => {
+    if (application.jobSlug) {
+      const job = db.positions.find((item) => item.slug === application.jobSlug);
+      if (!job?.isPublished || job.recruitmentStatus === "CLOSED") {
+        throw new RecruitmentSubmissionError("This position is no longer accepting applications.", 409);
+      }
+    }
+    const existing = db.applications.find((item) => (
+      !item.isArchived &&
+      item.pipelineStatus !== "REJECTED" &&
+      item.email.toLowerCase() === application.email &&
+      (application.isTalentPoolGeneral
+        ? item.isTalentPoolGeneral && item.preferredDepartmentSlug === application.preferredDepartmentSlug
+        : !item.isTalentPoolGeneral && item.jobSlug === application.jobSlug)
+    ));
+    if (existing) {
+      throw new RecruitmentSubmissionError(
+        `An active application from ${application.email} is already on file for this role (Reference ID: ${existing.referenceId}).`,
+        409,
+      );
+    }
+    if (db.applications.some((item) => item.referenceId === application.referenceId)) {
+      throw new RecruitmentSubmissionError("Please retry to generate a new application reference.", 503);
+    }
+    await client.query(
+      "INSERT INTO recruitment_resumes (name, content) VALUES ($1, $2)",
+      [application.documents[0].storedFileName, resume],
+    );
+    db.applications.unshift(application);
+    appendAuditLog(db, audit);
+  });
 }
 
 export function calculateActiveVacanciesCount(positions: StoredJobPosition[]): number {
@@ -500,31 +576,19 @@ export async function revokeAdminSession(token: string): Promise<void> {
   await pool.query("DELETE FROM recruitment_sessions WHERE token_hash = $1", [hashSessionToken(token)]);
 }
 
-export async function recordAuditLog(params: {
-  actorEmail: string;
-  actorName: string;
-  actorRole: string;
-  action: string;
-  entityType: string;
-  entityId: string;
-  summary: string;
-}): Promise<void> {
-  const db = await readRecruitmentDb();
+type AuditEntry = Omit<StoredAuditLog, "id" | "createdAt">;
+
+function appendAuditLog(db: RecruitmentDatabaseSchema, entry: AuditEntry): void {
   db.auditLogs.unshift({
+    ...entry,
     id: `audit-${crypto.randomUUID()}`,
-    actorEmail: params.actorEmail,
-    actorName: params.actorName,
-    actorRole: params.actorRole,
-    action: params.action,
-    entityType: params.entityType,
-    entityId: params.entityId,
-    summary: params.summary,
     createdAt: new Date().toISOString(),
   });
-  if (db.auditLogs.length > 500) {
-    db.auditLogs = db.auditLogs.slice(0, 500);
-  }
-  await persistRecruitmentDb(db);
+  db.auditLogs.length = Math.min(db.auditLogs.length, 500);
+}
+
+export async function recordAuditLog(entry: AuditEntry): Promise<void> {
+  await updateRecruitmentDb((db) => appendAuditLog(db, entry));
 }
 
 // =========================================================
@@ -626,20 +690,6 @@ function isResumeFileName(name: string) {
   return /^cv-[a-f0-9-]+\.(pdf|docx)$/i.test(name);
 }
 
-export async function savePrivateResumeFile(
-  detectedType: "pdf" | "docx",
-  buffer: Buffer,
-) {
-  const storedFileName = `cv-${crypto.randomUUID()}.${detectedType}`;
-  const sha256Checksum = crypto.createHash("sha256").update(buffer).digest("hex");
-  const pool = await getRecruitmentPool();
-  await pool.query(
-    "INSERT INTO recruitment_resumes (name, content) VALUES ($1, $2)",
-    [storedFileName, buffer],
-  );
-  return { storedFileName, sha256Checksum };
-}
-
 export async function readPrivateResumeFile(storedFileName: string): Promise<Buffer | null> {
   if (!isResumeFileName(storedFileName)) return null;
   const pool = await getRecruitmentPool();
@@ -650,10 +700,25 @@ export async function readPrivateResumeFile(storedFileName: string): Promise<Buf
   return rows[0]?.content ?? null;
 }
 
-export async function deletePrivateResumeFile(storedFileName: string): Promise<void> {
-  if (!isResumeFileName(storedFileName)) return;
-  const pool = await getRecruitmentPool();
-  await pool.query("DELETE FROM recruitment_resumes WHERE name = $1", [storedFileName]);
+export async function deleteApplication(id: string, actor: AuthenticatedAdminSession) {
+  await updateRecruitmentDb(async (db, client) => {
+    const index = db.applications.findIndex((app) => app.id === id);
+    if (index < 0) return;
+    const [app] = db.applications.splice(index, 1);
+    await client.query(
+      "DELETE FROM recruitment_resumes WHERE name = ANY($1::text[])",
+      [app.documents.map((doc) => doc.storedFileName)],
+    );
+    appendAuditLog(db, {
+      actorEmail: actor.email,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "APPLICATION_PERMANENTLY_DELETED",
+      entityType: "JOB_APPLICATION",
+      entityId: id,
+      summary: `Permanently purged application ${app.referenceId} and its private files.`,
+    });
+  });
 }
 
 export async function activateProposedPhase(

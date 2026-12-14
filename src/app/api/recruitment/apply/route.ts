@@ -7,10 +7,9 @@ import {
 } from "@/lib/recruitment-mail";
 import {
   checkSubmissionRateLimit,
-  persistRecruitmentDb,
+  insertApplication,
   readRecruitmentDb,
-  recordAuditLog,
-  savePrivateResumeFile,
+  RecruitmentSubmissionError,
   validateResumeBuffer,
   type StoredApplication,
   type StoredDocument,
@@ -277,32 +276,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // Check duplicate active application for the same email + role
-    const targetRoleKey = isTalentPoolGeneral
-      ? `talent-pool:${preferredDepartmentSlug}`
-      : `role:${matchedJob!.slug}`;
-
-    const duplicateExisting = db.applications.find((app) => {
-      if (app.isArchived) return false;
-      if (app.email.toLowerCase() !== email) return false;
-      if (app.pipelineStatus === "REJECTED") return false;
-      const appKey = app.isTalentPoolGeneral
-        ? `talent-pool:${app.preferredDepartmentSlug}`
-        : `role:${app.jobSlug}`;
-      return appKey === targetRoleKey;
-    });
-
-    if (duplicateExisting) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `An active application from ${email} is already on file for this role (Reference ID: ${duplicateExisting.referenceId}).`,
-        },
-        { status: 409 }
-      );
-    }
-
-    // Validate & store uploaded resume
+    // Validate the uploaded resume before opening the database transaction.
     const resumeFile = formData.get("resume");
     if (!resumeFile || !(resumeFile instanceof File)) {
       return NextResponse.json(
@@ -331,11 +305,6 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-
-    const storedResume = await savePrivateResumeFile(
-      validation.detectedType,
-      resumeBuffer
-    );
 
     // Parse screening answers
     let parsedScreeningAnswers: StoredScreeningAnswer[] = [];
@@ -391,13 +360,13 @@ export async function POST(request: Request) {
       id: `doc-${crypto.randomUUID()}`,
       applicationId,
       originalFileName: resumeFile.name.replace(/[^\w.\- ()]/g, "_").slice(0, 140),
-      storedFileName: storedResume.storedFileName,
+      storedFileName: `cv-${crypto.randomUUID()}.${validation.detectedType}`,
       mimeType:
         validation.detectedType === "pdf"
           ? "application/pdf"
           : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       fileSizeBytes: resumeBuffer.byteLength,
-      sha256Checksum: storedResume.sha256Checksum,
+      sha256Checksum: crypto.createHash("sha256").update(resumeBuffer).digest("hex"),
       uploadedAt: nowIso,
     };
 
@@ -461,10 +430,7 @@ export async function POST(request: Request) {
       updatedAt: nowIso,
     };
 
-    db.applications.unshift(newApplication);
-    await persistRecruitmentDb(db);
-
-    await recordAuditLog({
+    await insertApplication(newApplication, resumeBuffer, {
       actorEmail: email,
       actorName: fullName,
       actorRole: "APPLICANT",
@@ -504,14 +470,15 @@ export async function POST(request: Request) {
       emailConfirmation: candidateEmailResult,
     });
   } catch (err) {
+    if (err instanceof RecruitmentSubmissionError) {
+      return NextResponse.json({ ok: false, error: err.message }, { status: err.status });
+    }
     console.error("[api/recruitment/apply] Error:", err);
     return NextResponse.json(
       {
         ok: false,
         error:
-          err instanceof Error
-            ? err.message
-            : "Failed to process your application. Please try again.",
+          "Failed to process your application. Please try again.",
       },
       { status: 500 }
     );

@@ -10,7 +10,7 @@ import {
   type EmailNotificationResult,
 } from "@/lib/recruitment-mail";
 import {
-  deletePrivateResumeFile,
+  deleteApplication,
   persistRecruitmentDb,
   readRecruitmentDb,
   recordAuditLog,
@@ -412,24 +412,7 @@ export async function POST(request: Request) {
         );
       }
 
-      for (const doc of app.documents) {
-        await deletePrivateResumeFile(doc.storedFileName);
-      }
-
-      const deletedRef = app.referenceId;
-      const deletedName = app.fullName;
-      db.applications.splice(appIndex, 1);
-      await persistRecruitmentDb(db);
-
-      await recordAuditLog({
-        actorEmail: session.email,
-        actorName: session.name,
-        actorRole: session.role,
-        action: "APPLICATION_PERMANENTLY_DELETED",
-        entityType: "JOB_APPLICATION",
-        entityId: applicationId,
-        summary: `Permanently purged applicant record ${deletedRef} (${deletedName}) and associated private resume files.`,
-      });
+      await deleteApplication(applicationId, session);
 
       return NextResponse.json({
         ok: true,

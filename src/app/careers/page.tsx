@@ -89,7 +89,7 @@ export default async function CareersPage() {
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{
-            __html: JSON.stringify(jobPostingsJsonLd),
+            __html: JSON.stringify(jobPostingsJsonLd).replace(/</g, "\\u003c"),
           }}
         />
       )}

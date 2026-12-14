@@ -358,6 +358,10 @@ export async function readRecruitmentDb(): Promise<RecruitmentDatabaseSchema> {
   const { rows: [row] } = await pool.query<{ data: RecruitmentDatabaseSchema; revision: string }>(
     "SELECT data, revision FROM recruitment_state WHERE id = 1",
   );
+  if (row.data.applications.some((app) => isExpired(app, Date.now()))) {
+    await purgeExpiredApplications();
+    return readRecruitmentDb();
+  }
   revisions.set(row.data, row.revision);
   return row.data;
 }
@@ -732,6 +736,31 @@ export async function readPrivateResumeFile(storedFileName: string): Promise<Buf
   return rows[0]?.content ?? null;
 }
 
+function isExpired(app: StoredApplication, now: number): boolean {
+  return Date.parse(app.retentionExpiresAt) <= now;
+}
+
+export async function purgeExpiredApplications(): Promise<number> {
+  const now = Date.now();
+  return updateRecruitmentDb(async (db, client) => {
+    const expired = db.applications.filter((app) => isExpired(app, now));
+    if (!expired.length) return 0;
+
+    const documents = expired.flatMap((app) => app.documents);
+    await client.query(
+      "DELETE FROM recruitment_resumes WHERE name = ANY($1::text[])",
+      [documents.map((doc) => doc.storedFileName)],
+    );
+    const expiredEntities = new Set([
+      ...expired.map((app) => app.id),
+      ...documents.map((doc) => doc.id),
+    ]);
+    db.applications = db.applications.filter((app) => !expiredEntities.has(app.id));
+    db.auditLogs = db.auditLogs.filter((entry) => !expiredEntities.has(entry.entityId));
+    return expired.length;
+  });
+}
+
 export async function deleteApplication(id: string, actor: AuthenticatedAdminSession) {
   await updateRecruitmentDb(async (db, client) => {
     const index = db.applications.findIndex((app) => app.id === id);
@@ -741,6 +770,8 @@ export async function deleteApplication(id: string, actor: AuthenticatedAdminSes
       "DELETE FROM recruitment_resumes WHERE name = ANY($1::text[])",
       [app.documents.map((doc) => doc.storedFileName)],
     );
+    const erasedEntities = new Set([id, ...app.documents.map((doc) => doc.id)]);
+    db.auditLogs = db.auditLogs.filter((entry) => !erasedEntities.has(entry.entityId));
     appendAuditLog(db, {
       actorEmail: actor.email,
       actorName: actor.name,

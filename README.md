@@ -49,3 +49,8 @@ to import the records and CVs in one transaction. Verify the imported records,
 then remove `RECRUITMENT_LEGACY_DIR` and start the new deployment. If a listed CV
 is missing, import fails and the database is left ready for a corrected retry.
 Existing sign-ins expire during the migration and staff sign in again.
+
+Schedule a daily GET request to `/api/recruitment/maintenance` with
+`Authorization: Bearer <CRON_SECRET>` and set the same `CRON_SECRET` on the
+deployment. This purges expired applications and their CVs when the site is
+idle. Recruitment reads also purge expired records before serving them.

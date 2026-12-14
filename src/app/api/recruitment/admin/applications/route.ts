@@ -97,6 +97,13 @@ export async function POST(request: Request) {
         );
       }
 
+      if (nextStatus === "TALENT_POOL" && !app.talentPoolConsent) {
+        return NextResponse.json(
+          { ok: false, error: "The applicant did not consent to Talent Pool retention." },
+          { status: 400 },
+        );
+      }
+
       // Only Founder or HR Admin can mark Offer Extended or Hired
       if (
         (nextStatus === "OFFER_EXTENDED" || nextStatus === "HIRED") &&

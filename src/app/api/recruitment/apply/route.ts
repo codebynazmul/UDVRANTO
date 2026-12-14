@@ -276,6 +276,14 @@ export async function POST(request: Request) {
       );
     }
 
+    const isTalentPoolSubmission =
+      isTalentPoolGeneral ||
+      (matchedJob ? matchedJob.recruitmentStatus === "TALENT_POOL" : true);
+
+    if (isTalentPoolSubmission && !talentPoolConsent) {
+      return NextResponse.json({ ok: false, error: "Please consent to Talent Pool retention to enroll." }, { status: 400 });
+    }
+
     // Validate the uploaded resume before opening the database transaction.
     const resumeFile = formData.get("resume");
     if (!resumeFile || !(resumeFile instanceof File)) {
@@ -340,10 +348,6 @@ export async function POST(request: Request) {
     const departmentSlug =
       deptObj?.slug || matchedJob?.departmentSlug || preferredDepartmentSlug;
 
-    const isTalentPoolSubmission =
-      isTalentPoolGeneral ||
-      (matchedJob ? matchedJob.recruitmentStatus === "TALENT_POOL" : true);
-
     const initialStatus = isTalentPoolGeneral
       ? "TALENT_POOL"
       : "APPLICATION_RECEIVED";
@@ -405,7 +409,7 @@ export async function POST(request: Request) {
       assignedLeadId: null,
       assignedLeadName: null,
       dataProcessingConsent,
-      talentPoolConsent: isTalentPoolSubmission ? true : talentPoolConsent,
+      talentPoolConsent,
       isArchived: false,
       retentionExpiresAt: retentionDate.toISOString(),
       documents: [docRecord],

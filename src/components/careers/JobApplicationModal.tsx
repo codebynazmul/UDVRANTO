@@ -95,7 +95,7 @@ export function JobApplicationModal({
 
   const [resumeFile, setResumeFile] = useState<File | null>(null);
   const [dataProcessingConsent, setDataProcessingConsent] = useState(false);
-  const [talentPoolConsent, setTalentPoolConsent] = useState(true);
+  const [talentPoolConsent, setTalentPoolConsent] = useState(false);
   const [companyWebsiteTrap, setCompanyWebsiteTrap] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
@@ -1078,6 +1078,7 @@ export function JobApplicationModal({
                 <label className="flex items-start gap-3 text-xs leading-relaxed text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
+                    required={isTalentPoolMode}
                     checked={talentPoolConsent}
                     onChange={(e) => setTalentPoolConsent(e.target.checked)}
                     className="mt-0.5 h-4 w-4 rounded border-white/20 bg-[#050810] text-sky-500 focus:ring-sky-500"

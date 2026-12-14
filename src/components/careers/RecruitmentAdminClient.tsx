@@ -156,7 +156,7 @@ export function RecruitmentAdminClient() {
   const [creatingNewJob, setCreatingNewJob] = useState(false);
   const [jobFormTitle, setJobFormTitle] = useState("");
   const [jobFormDeptSlug, setJobFormDeptSlug] = useState(
-    "software-web-engineering"
+    "software-engineering"
   );
   const [jobFormStatus, setJobFormStatus] =
     useState<RecruitmentStatus>("TALENT_POOL");
@@ -180,7 +180,7 @@ export function RecruitmentAdminClient() {
   const [newAdminPassword, setNewAdminPassword] = useState("");
   const [newAdminRole, setNewAdminRole] = useState<AdminRole>("HR_ADMIN");
   const [newAdminDeptSlug, setNewAdminDeptSlug] = useState(
-    "software-web-engineering"
+    "software-engineering"
   );
   const [busyAction, setBusyAction] = useState(false);
 
@@ -458,7 +458,7 @@ export function RecruitmentAdminClient() {
     setCreatingNewJob(true);
     setJobFormTitle("");
     setJobFormDeptSlug(
-      overview?.departments[0]?.slug || "software-web-engineering"
+      overview?.departments[0]?.slug || "software-engineering"
     );
     setJobFormStatus("TALENT_POOL");
     setJobFormVacancies(0);

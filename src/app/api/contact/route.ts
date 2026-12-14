@@ -48,8 +48,8 @@ function getResend(): Resend | null {
 export async function POST(request: Request) {
   let body: ContactPayload;
   try {
-    const body = await readBoundedBody(request, 16 * 1024);
-    const input = await body.json();
+    const boundedBody = await readBoundedBody(request, 16 * 1024);
+    const input = await boundedBody.json();
     if (!input || typeof input !== "object" || Array.isArray(input) ||
       ["name", "email", "company", "budget", "message", "website"].some(
         (key) => input[key] !== undefined && typeof input[key] !== "string",

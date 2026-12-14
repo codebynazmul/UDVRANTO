@@ -59,3 +59,11 @@ The public upload limit is 4 MiB per CV. Optional per-client request limits
 use `TRUSTED_CLIENT_IP_HEADER` only when your ingress overwrites that header
 with the client IP before forwarding requests. Shared limits still apply
 when the header is unset.
+
+### Verification
+
+Run `npm run lint`, `npm run check:types`, and `npm run build` before release.
+To test the built recruitment API, set `TEST_RECRUITMENT_DATABASE_URL` to a
+disposable PostgreSQL database and run `npm run test:recruitment` after the build.
+The test runner starts the standalone app on loopback with synthetic data and
+creates and drops its own schema.

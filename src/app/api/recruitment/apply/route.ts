@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import {
   sendCandidateConfirmationEmail,
@@ -424,7 +424,7 @@ export async function POST(request: Request) {
       updatedAt: nowIso,
     };
 
-    await insertApplication(newApplication, resumeBuffer, {
+    const inserted = await insertApplication(newApplication, resumeBuffer, {
       actorEmail: email,
       actorName: fullName,
       actorRole: "APPLICANT",
@@ -436,33 +436,33 @@ export async function POST(request: Request) {
       } application for ${appliedPositionTitle} (${referenceId}).`,
     });
 
-    // Send candidate confirmation & HR notification emails if Resend is configured
-    const [candidateEmailResult] = await Promise.all([
-      sendCandidateConfirmationEmail({
-        candidateName: fullName,
-        candidateEmail: email,
-        positionTitle: appliedPositionTitle,
-        referenceId,
-        isTalentPool: isTalentPoolSubmission,
-      }),
-      sendHrNewApplicationNotification({
-        candidateName: fullName,
-        positionTitle: appliedPositionTitle,
-        departmentName: department.name,
-        referenceId,
-        isTalentPool: isTalentPoolSubmission,
-      }),
-    ]);
+    if (inserted) {
+      after(async () => {
+        const results = await Promise.all([
+          sendCandidateConfirmationEmail({
+            candidateName: fullName,
+            candidateEmail: email,
+            positionTitle: appliedPositionTitle,
+            referenceId,
+            isTalentPool: isTalentPoolSubmission,
+          }),
+          sendHrNewApplicationNotification({
+            candidateName: fullName,
+            positionTitle: appliedPositionTitle,
+            departmentName: department.name,
+            referenceId,
+            isTalentPool: isTalentPoolSubmission,
+          }),
+        ]);
+        for (const [index, result] of results.entries()) {
+          if (result.configured && !result.delivered) {
+            console.warn("[recruitment] Application email failed", { referenceId, kind: index === 0 ? "candidate" : "hr" });
+          }
+        }
+      });
+    }
 
-    return NextResponse.json({
-      ok: true,
-      referenceId,
-      applicationId,
-      appliedPositionTitle,
-      pipelineStatus: initialStatus,
-      isTalentPool: isTalentPoolSubmission,
-      emailConfirmation: candidateEmailResult,
-    });
+    return NextResponse.json({ ok: true }, { status: 202 });
   } catch (err) {
     if (err instanceof RecruitmentSubmissionError) {
       return NextResponse.json({ ok: false, error: err.message }, { status: err.status });

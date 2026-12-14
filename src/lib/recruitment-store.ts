@@ -410,7 +410,7 @@ export async function insertApplication(
   resume: Buffer,
   audit: AuditEntry,
 ) {
-  await updateRecruitmentDb(async (db, client) => {
+  return updateRecruitmentDb(async (db, client) => {
     if (application.jobSlug) {
       const job = db.positions.find((item) => item.slug === application.jobSlug);
       if (!job?.isPublished || job.recruitmentStatus === "CLOSED") {
@@ -428,12 +428,7 @@ export async function insertApplication(
         ? item.isTalentPoolGeneral && item.preferredDepartmentSlug === application.preferredDepartmentSlug
         : !item.isTalentPoolGeneral && item.jobSlug === application.jobSlug)
     ));
-    if (existing) {
-      throw new RecruitmentSubmissionError(
-        `An active application from ${application.email} is already on file for this role (Reference ID: ${existing.referenceId}).`,
-        409,
-      );
-    }
+    if (existing) return false;
     if (db.applications.some((item) => item.referenceId === application.referenceId)) {
       throw new RecruitmentSubmissionError("Please retry to generate a new application reference.", 503);
     }
@@ -443,6 +438,7 @@ export async function insertApplication(
     );
     db.applications.unshift(application);
     appendAuditLog(db, audit);
+    return true;
   });
 }
 

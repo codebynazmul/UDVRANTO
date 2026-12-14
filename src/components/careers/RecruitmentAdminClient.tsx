@@ -2388,7 +2388,7 @@ export function RecruitmentAdminClient() {
 
                 <div>
                   <label className="block font-medium text-slate-300">
-                    Application Deadline (YYYY-MM-DD, Optional)
+                    Application Deadline (Dhaka time, optional)
                   </label>
                   <input
                     type="date"

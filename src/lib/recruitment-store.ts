@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Pool, type PoolClient } from "pg";
+import { isApplicationDeadlinePassed } from "./recruitment-deadline";
 
 import {
   DEFAULT_SCREENING_QUESTIONS,
@@ -413,7 +414,7 @@ export async function insertApplication(
   return updateRecruitmentDb(async (db, client) => {
     if (application.jobSlug) {
       const job = db.positions.find((item) => item.slug === application.jobSlug);
-      if (!job?.isPublished || job.recruitmentStatus === "CLOSED") {
+      if (!job?.isPublished || publicJob(job).recruitmentStatus === "CLOSED") {
         throw new RecruitmentSubmissionError("This position is no longer accepting applications.", 409);
       }
       if (job.departmentSlug !== application.preferredDepartmentSlug) {
@@ -446,7 +447,7 @@ export function calculateActiveVacanciesCount(positions: StoredJobPosition[]): n
   const activePositions = positions.filter(
     (p) =>
       p.isPublished &&
-      p.recruitmentStatus === "ACTIVELY_HIRING" &&
+      publicJob(p).recruitmentStatus === "ACTIVELY_HIRING" &&
       p.approvedVacancies > 0
   );
 
@@ -466,10 +467,17 @@ export function calculateActiveVacanciesCount(positions: StoredJobPosition[]): n
   return total;
 }
 
+function publicJob(job: StoredJobPosition): StoredJobPosition {
+  return isApplicationDeadlinePassed(job.applicationDeadline)
+    ? { ...job, recruitmentStatus: "CLOSED", approvedVacancies: 0 }
+    : job;
+}
+
 export async function getPublicCareersPayload() {
   const db = await readRecruitmentDb();
   const publishedPositions = db.positions
     .filter((p) => p.isPublished)
+    .map(publicJob)
     .sort((a, b) => a.roleNumber - b.roleNumber);
 
   const activeVacanciesCount = calculateActiveVacanciesCount(publishedPositions);
@@ -497,7 +505,8 @@ export async function getPublicCareersPayload() {
 
 export async function getPublicJobBySlug(slug: string): Promise<StoredJobPosition | undefined> {
   const db = await readRecruitmentDb();
-  return db.positions.find((p) => p.slug === slug && p.isPublished);
+  const job = db.positions.find((p) => p.slug === slug && p.isPublished);
+  return job ? publicJob(job) : undefined;
 }
 
 // =========================================================

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { after, NextResponse } from "next/server";
+import { isApplicationDeadlinePassed } from "@/lib/recruitment-deadline";
 
 import {
   sendCandidateConfirmationEmail,
@@ -259,7 +260,7 @@ export async function POST(request: Request) {
       );
     }
 
-    if (matchedJob && matchedJob.recruitmentStatus === "CLOSED") {
+    if (matchedJob && (matchedJob.recruitmentStatus === "CLOSED" || isApplicationDeadlinePassed(matchedJob.applicationDeadline))) {
       return NextResponse.json(
         {
           ok: false,

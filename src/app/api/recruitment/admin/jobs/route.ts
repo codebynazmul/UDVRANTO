@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import { isValidDeadline } from "@/lib/recruitment-deadline";
 
 import type { ProposedPhaseId, RecruitmentStatus } from "@/data/careers-seed";
 import {
@@ -52,6 +53,16 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const action = String(body.action || "").trim();
+
+    const deadline = body.applicationDeadline;
+    if ((action === "create_job" || action === "update_job") &&
+      deadline != null &&
+      (typeof deadline !== "string" || (deadline.trim() && !isValidDeadline(deadline.trim())))) {
+      return NextResponse.json(
+        { ok: false, error: "Enter a valid application deadline (YYYY-MM-DD)." },
+        { status: 400 },
+      );
+    }
 
     if (action === "toggle_phase") {
       if (session.role !== "FOUNDER") {

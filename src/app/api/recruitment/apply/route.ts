@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { after, NextResponse } from "next/server";
+import { DEFAULT_SCREENING_QUESTIONS } from "@/data/careers-seed";
 import { isApplicationDeadlinePassed } from "@/lib/recruitment-deadline";
 import { MAX_APPLICATION_BYTES, MAX_RESUME_BYTES, readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
@@ -283,6 +284,47 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, error: "Please consent to Talent Pool retention to enroll." }, { status: 400 });
     }
 
+    let rawAnswers: unknown;
+    try {
+      rawAnswers = JSON.parse(screeningAnswersJson);
+    } catch {
+      rawAnswers = null;
+    }
+    if (!rawAnswers || typeof rawAnswers !== "object" || Array.isArray(rawAnswers)) {
+      return NextResponse.json({ ok: false, error: "Please complete the screening questions." }, { status: 400 });
+    }
+
+    if (matchedJob?.customScreeningQuestions.length && formData.get("screeningVersion") !== matchedJob.updatedAt) {
+      return NextResponse.json({ ok: false, error: "The screening questions changed. Reload the form and try again." }, { status: 409 });
+    }
+
+    const questions = [
+      ...DEFAULT_SCREENING_QUESTIONS,
+      ...(matchedJob?.customScreeningQuestions ?? []).map((prompt, index) => ({
+        id: `custom-${index}`,
+        prompt,
+        isRequired: false,
+      })),
+    ];
+    const parsedScreeningAnswers: StoredScreeningAnswer[] = [];
+    for (const question of questions) {
+      const raw = question.id === "sq-weekly-hours"
+        ? weeklyHoursCommitment
+        : Object.hasOwn(rawAnswers, question.id)
+          ? (rawAnswers as Record<string, unknown>)[question.id]
+          : undefined;
+      const answerText = typeof raw === "string" ? raw.trim() : "";
+      if ((question.isRequired && !answerText) || answerText.length > 3000) {
+        return NextResponse.json(
+          { ok: false, error: "Complete all required screening questions in 3,000 characters or fewer." },
+          { status: 400 },
+        );
+      }
+      if (answerText) {
+        parsedScreeningAnswers.push({ id: `ans-${crypto.randomUUID()}`, questionText: question.prompt, answerText });
+      }
+    }
+
     // Validate the uploaded resume before opening the database transaction.
     const resumeFile = formData.get("resume");
     if (!resumeFile || !(resumeFile instanceof File)) {
@@ -312,29 +354,6 @@ export async function POST(request: Request) {
         },
         { status: 400 }
       );
-    }
-
-    // Parse screening answers
-    let parsedScreeningAnswers: StoredScreeningAnswer[] = [];
-    try {
-      const rawArr = JSON.parse(screeningAnswersJson);
-      if (Array.isArray(rawArr)) {
-        parsedScreeningAnswers = rawArr
-          .filter(
-            (item) =>
-              item &&
-              typeof item.questionText === "string" &&
-              typeof item.answerText === "string" &&
-              item.answerText.trim().length > 0
-          )
-          .map((item) => ({
-            id: `ans-${crypto.randomUUID()}`,
-            questionText: String(item.questionText).trim().slice(0, 300),
-            answerText: String(item.answerText).trim().slice(0, 3000),
-          }));
-      }
-    } catch {
-      parsedScreeningAnswers = [];
     }
 
     const initialStatus = isTalentPoolGeneral
@@ -423,7 +442,7 @@ export async function POST(request: Request) {
       updatedAt: nowIso,
     };
 
-    const inserted = await insertApplication(newApplication, resumeBuffer, {
+    const inserted = await insertApplication(newApplication, resumeBuffer, matchedJob?.updatedAt, {
       actorEmail: email,
       actorName: fullName,
       actorRole: "APPLICANT",

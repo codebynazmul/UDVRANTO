@@ -415,6 +415,7 @@ export class RecruitmentSubmissionError extends Error {
 export async function insertApplication(
   application: StoredApplication,
   resume: Buffer,
+  jobUpdatedAt: string | undefined,
   audit: AuditEntry,
 ) {
   return updateRecruitmentDb(async (db, client) => {
@@ -423,7 +424,7 @@ export async function insertApplication(
       if (!job?.isPublished || publicJob(job).recruitmentStatus === "CLOSED") {
         throw new RecruitmentSubmissionError("This position is no longer accepting applications.", 409);
       }
-      if (job.departmentSlug !== application.preferredDepartmentSlug) {
+      if (job.departmentSlug !== application.preferredDepartmentSlug || job.updatedAt !== jobUpdatedAt) {
         throw new RecruitmentSubmissionError("The position changed. Please reload and try again.", 409);
       }
     }

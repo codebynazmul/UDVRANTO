@@ -175,39 +175,14 @@ export function JobApplicationModal({
       return;
     }
 
-    const screeningAnswersList: Array<{
-      questionText: string;
-      answerText: string;
-    }> = [
-      {
-        questionText: DEFAULT_SCREENING_QUESTIONS[0].prompt,
-        answerText: qWhyUdvranto.trim(),
-      },
-      {
-        questionText: DEFAULT_SCREENING_QUESTIONS[1].prompt,
-        answerText: qProudProject.trim(),
-      },
-      {
-        questionText: DEFAULT_SCREENING_QUESTIONS[2].prompt,
-        answerText: qStrongestTech.trim(),
-      },
-      {
-        questionText: DEFAULT_SCREENING_QUESTIONS[3].prompt,
-        answerText: weeklyHoursCommitment.trim(),
-      },
-    ];
-
-    if (job?.customScreeningQuestions?.length) {
-      job.customScreeningQuestions.forEach((questionText, idx) => {
-        const ans = (customAnswers[idx] || "").trim();
-        if (ans) {
-          screeningAnswersList.push({
-            questionText,
-            answerText: ans,
-          });
-        }
-      });
-    }
+    const screeningAnswers = {
+      [DEFAULT_SCREENING_QUESTIONS[0].id]: qWhyUdvranto.trim(),
+      [DEFAULT_SCREENING_QUESTIONS[1].id]: qStrongestTech.trim(),
+      [DEFAULT_SCREENING_QUESTIONS[2].id]: qProudProject.trim(),
+      ...Object.fromEntries(
+        Object.entries(customAnswers).map(([index, answer]) => [`custom-${index}`, answer.trim()]),
+      ),
+    };
 
     if (
       !qWhyUdvranto.trim() ||
@@ -227,6 +202,7 @@ export function JobApplicationModal({
       );
       if (job) {
         formData.append("jobSlug", job.slug);
+        formData.append("screeningVersion", job.updatedAt);
       }
       formData.append("fullName", fullName.trim());
       formData.append("email", email.trim());
@@ -249,7 +225,7 @@ export function JobApplicationModal({
       formData.append("weeklyHoursCommitment", weeklyHoursCommitment.trim());
       formData.append(
         "screeningAnswers",
-        JSON.stringify(screeningAnswersList)
+        JSON.stringify(screeningAnswers)
       );
       formData.append(
         "dataProcessingConsent",
@@ -836,6 +812,7 @@ export function JobApplicationModal({
                   </label>
                   <textarea
                     id="app-q1"
+                    maxLength={3000}
                     rows={2}
                     required
                     value={qWhyUdvranto}
@@ -855,11 +832,12 @@ export function JobApplicationModal({
                   </label>
                   <textarea
                     id="app-q2"
+                    maxLength={3000}
                     rows={3}
                     required
-                    value={qProudProject}
-                    onChange={(e) => setQProudProject(e.target.value)}
-                    placeholder="Describe the problem, your technical or creative approach, and the outcome..."
+                    value={qStrongestTech}
+                    onChange={(e) => setQStrongestTech(e.target.value)}
+                    placeholder="List the languages, tools, or skills relevant to this role..."
                     className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#050810] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
                   />
                 </div>
@@ -874,11 +852,12 @@ export function JobApplicationModal({
                   </label>
                   <textarea
                     id="app-q3"
+                    maxLength={3000}
                     rows={2}
                     required
-                    value={qStrongestTech}
-                    onChange={(e) => setQStrongestTech(e.target.value)}
-                    placeholder="List the languages, engines, frameworks, or workflows where you deliver your strongest work..."
+                    value={qProudProject}
+                    onChange={(e) => setQProudProject(e.target.value)}
+                    placeholder="Describe the problem, your approach, and the outcome..."
                     className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#050810] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
                   />
                 </div>
@@ -919,6 +898,7 @@ export function JobApplicationModal({
                     </label>
                     <textarea
                       rows={2}
+                      maxLength={3000}
                       value={customAnswers[idx] || ""}
                       onChange={(e) =>
                         setCustomAnswers((prev) => ({

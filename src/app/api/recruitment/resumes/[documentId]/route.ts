@@ -16,7 +16,7 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ documentId: string }> }
 ) {
-  const session = verifyAdminSessionFromRequest(request);
+  const session = await verifyAdminSessionFromRequest(request);
   if (!session) {
     return NextResponse.json(
       {
@@ -28,7 +28,7 @@ export async function GET(
   }
 
   const { documentId } = await context.params;
-  const db = readRecruitmentDb();
+  const db = await readRecruitmentDb();
 
   let matchedApp: StoredApplication | null = null;
   let matchedDoc: StoredDocument | null = null;
@@ -67,7 +67,7 @@ export async function GET(
     }
   }
 
-  const fileBuffer = readPrivateResumeFile(matchedDoc.storedFileName);
+  const fileBuffer = await readPrivateResumeFile(matchedDoc.storedFileName);
   if (!fileBuffer) {
     return NextResponse.json(
       {
@@ -78,7 +78,7 @@ export async function GET(
     );
   }
 
-  recordAuditLog({
+  await recordAuditLog({
     actorEmail: session.email,
     actorName: session.name,
     actorRole: session.role,

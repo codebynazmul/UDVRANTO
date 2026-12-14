@@ -47,8 +47,8 @@ export const metadata: Metadata = {
   },
 };
 
-export default function CareersPage() {
-  const payload = getPublicCareersPayload();
+export default async function CareersPage() {
+  const payload = await getPublicCareersPayload();
 
   // Only generate JobPosting JSON-LD for actively hiring vacancies (never for Talent Pool categories)
   const activeHiringJobs = payload.positions.filter(

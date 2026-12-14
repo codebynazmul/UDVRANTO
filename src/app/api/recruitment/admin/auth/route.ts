@@ -15,7 +15,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const currentSession = verifyAdminSessionFromRequest(request);
+  const currentSession = await verifyAdminSessionFromRequest(request);
 
   return NextResponse.json({
     ok: true,
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
       const authHeader = request.headers.get("authorization") || "";
       if (authHeader.toLowerCase().startsWith("bearer ")) {
         const token = authHeader.slice(7).trim();
-        revokeAdminSession(token);
+        await revokeAdminSession(token);
       }
       return NextResponse.json({ ok: true });
     }
@@ -80,7 +80,7 @@ export async function POST(request: Request) {
         const emailMatchesEnv = !emailInput || emailInput === envEmail;
 
         if (passwordMatchesEnv && emailMatchesEnv) {
-          const session = createAdminSession({
+          const session = await createAdminSession({
             id: "env-founder-admin",
             email: envEmail,
             name: "Founder / Super Admin",
@@ -88,7 +88,7 @@ export async function POST(request: Request) {
             departmentSlug: null,
           });
 
-          recordAuditLog({
+          await recordAuditLog({
             actorEmail: envEmail,
             actorName: "Founder / Super Admin",
             actorRole: "FOUNDER",
@@ -112,7 +112,7 @@ export async function POST(request: Request) {
       }
 
       // 2. Check database-stored RBAC accounts (FOUNDER, HR_ADMIN, DEPARTMENT_LEAD)
-      const db = readRecruitmentDb();
+      const db = await readRecruitmentDb();
       const matchedUser = db.adminUsers.find(
         (u) =>
           u.isActive &&
@@ -128,9 +128,9 @@ export async function POST(request: Request) {
         )
       ) {
         matchedUser.lastLoginAt = new Date().toISOString();
-        persistRecruitmentDb(db);
+        await persistRecruitmentDb(db);
 
-        const session = createAdminSession({
+        const session = await createAdminSession({
           id: matchedUser.id,
           email: matchedUser.email,
           name: matchedUser.name,
@@ -138,7 +138,7 @@ export async function POST(request: Request) {
           departmentSlug: matchedUser.departmentSlug,
         });
 
-        recordAuditLog({
+        await recordAuditLog({
           actorEmail: matchedUser.email,
           actorName: matchedUser.name,
           actorRole: matchedUser.role,

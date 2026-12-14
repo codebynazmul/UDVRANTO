@@ -18,7 +18,7 @@ function sanitizeCsvField(raw: string | number | boolean | null | undefined): st
 }
 
 export async function GET(request: Request) {
-  const session = verifyAdminSessionFromRequest(request);
+  const session = await verifyAdminSessionFromRequest(request);
   if (!session) {
     return NextResponse.json(
       { ok: false, error: "Unauthorized." },
@@ -36,7 +36,7 @@ export async function GET(request: Request) {
     );
   }
 
-  const db = readRecruitmentDb();
+  const db = await readRecruitmentDb();
   const headers = [
     "Reference ID",
     "Submitted At (UTC)",
@@ -95,7 +95,7 @@ export async function GET(request: Request) {
     "\r\n"
   );
 
-  recordAuditLog({
+  await recordAuditLog({
     actorEmail: session.email,
     actorName: session.name,
     actorRole: session.role,

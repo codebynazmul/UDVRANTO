@@ -31,3 +31,21 @@ Provision the initial Founder through the deployment environment by setting
 `RECRUITMENT_ADMIN_EMAIL` to the Founder’s email address. Sign in at
 `/admin/recruitment` and create individual staff accounts from the Team tab.
 Existing administrator accounts can still sign in with their stored credentials.
+
+### Recruitment storage
+
+Set `RECRUITMENT_DATABASE_URL` to a PostgreSQL connection string in local
+development and all production workers. Use the same database across workers
+and give the service account permission to create the recruitment tables on
+first access. Applications, private CVs, and sessions live in that database.
+Use a pooled connection string for serverless deployments and include the
+database in the deployment’s backups.
+
+To migrate an existing file-backed deployment, stop writes and back up its
+`.data/recruitment` directory (or its former temporary storage directory).
+On a trusted host, set `RECRUITMENT_LEGACY_DIR` to the backup directory and
+start the app against the new, empty PostgreSQL database. Request `/careers`
+to import the records and CVs in one transaction. Verify the imported records,
+then remove `RECRUITMENT_LEGACY_DIR` and start the new deployment. If a listed CV
+is missing, import fails and the database is left ready for a corrected retry.
+Existing sign-ins expire during the migration and staff sign in again.

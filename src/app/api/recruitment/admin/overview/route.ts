@@ -11,7 +11,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const session = verifyAdminSessionFromRequest(request);
+  const session = await verifyAdminSessionFromRequest(request);
   if (!session) {
     return NextResponse.json(
       { ok: false, error: "Unauthorized. Please sign in to Recruitment Admin." },
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
     );
   }
 
-  const db = readRecruitmentDb();
+  const db = await readRecruitmentDb();
 
   // RBAC: Department Leads only view applications in their department or assigned to them
   const visibleApplications =

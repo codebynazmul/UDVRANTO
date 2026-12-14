@@ -49,7 +49,7 @@ function canAccessApplication(
 }
 
 export async function POST(request: Request) {
-  const session = verifyAdminSessionFromRequest(request);
+  const session = await verifyAdminSessionFromRequest(request);
   if (!session) {
     return NextResponse.json(
       { ok: false, error: "Unauthorized." },
@@ -62,7 +62,7 @@ export async function POST(request: Request) {
     const action = String(body.action || "").trim();
     const applicationId = String(body.applicationId || "").trim();
 
-    const db = readRecruitmentDb();
+    const db = await readRecruitmentDb();
     const appIndex = db.applications.findIndex((a) => a.id === applicationId);
     if (appIndex === -1) {
       return NextResponse.json(
@@ -126,10 +126,10 @@ export async function POST(request: Request) {
         createdAt: now,
       });
 
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
       const stageMeta = PIPELINE_STAGES.find((s) => s.id === nextStatus);
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -180,9 +180,9 @@ export async function POST(request: Request) {
       });
       app.updatedAt = now;
 
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -223,9 +223,9 @@ export async function POST(request: Request) {
       }
 
       app.updatedAt = now;
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -274,9 +274,9 @@ export async function POST(request: Request) {
       });
       app.updatedAt = now;
 
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -324,9 +324,9 @@ export async function POST(request: Request) {
       });
       app.updatedAt = now;
 
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -383,9 +383,9 @@ export async function POST(request: Request) {
 
       app.isArchived = !app.isArchived;
       app.updatedAt = now;
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -413,15 +413,15 @@ export async function POST(request: Request) {
       }
 
       for (const doc of app.documents) {
-        deletePrivateResumeFile(doc.storedFileName);
+        await deletePrivateResumeFile(doc.storedFileName);
       }
 
       const deletedRef = app.referenceId;
       const deletedName = app.fullName;
       db.applications.splice(appIndex, 1);
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,

@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 const ALLOWED_ROLES: AdminRole[] = ["FOUNDER", "HR_ADMIN", "DEPARTMENT_LEAD"];
 
 export async function POST(request: Request) {
-  const session = verifyAdminSessionFromRequest(request);
+  const session = await verifyAdminSessionFromRequest(request);
   if (!session) {
     return NextResponse.json(
       { ok: false, error: "Unauthorized." },
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const action = String(body.action || "").trim();
-    const db = readRecruitmentDb();
+    const db = await readRecruitmentDb();
 
     if (action === "create_user") {
       const name = String(body.name || "").trim();
@@ -116,9 +116,9 @@ export async function POST(request: Request) {
       };
 
       db.adminUsers.push(newUser);
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,
@@ -155,9 +155,9 @@ export async function POST(request: Request) {
 
       targetUser.isActive = !targetUser.isActive;
       targetUser.updatedAt = new Date().toISOString();
-      persistRecruitmentDb(db);
+      await persistRecruitmentDb(db);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorEmail: session.email,
         actorName: session.name,
         actorRole: session.role,

@@ -254,7 +254,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const db = readRecruitmentDb();
+    const db = await readRecruitmentDb();
     const matchedJob = jobSlug
       ? db.positions.find((p) => p.slug === jobSlug && p.isPublished)
       : undefined;
@@ -332,8 +332,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const storedResume = savePrivateResumeFile(
-      resumeFile.name,
+    const storedResume = await savePrivateResumeFile(
       validation.detectedType,
       resumeBuffer
     );
@@ -463,9 +462,9 @@ export async function POST(request: Request) {
     };
 
     db.applications.unshift(newApplication);
-    persistRecruitmentDb(db);
+    await persistRecruitmentDb(db);
 
-    recordAuditLog({
+    await recordAuditLog({
       actorEmail: email,
       actorName: fullName,
       actorRole: "APPLICANT",

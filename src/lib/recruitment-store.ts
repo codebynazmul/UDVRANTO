@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { Pool } from "pg";
 
 import {
   DEFAULT_SCREENING_QUESTIONS,
@@ -209,41 +209,83 @@ export interface AuthenticatedAdminSession {
   expiresAt: number;
 }
 
-const globalStore = globalThis as unknown as {
-  __udvrantoRecruitmentDb?: RecruitmentDatabaseSchema;
-  __udvrantoAdminSessions?: Map<string, AuthenticatedAdminSession>;
+const globalStore = globalThis as typeof globalThis & {
+  recruitmentPool?: Pool;
+  recruitmentReady?: Promise<void>;
   __udvrantoRateLimits?: Map<string, { count: number; resetAt: number }>;
-  __udvrantoStorageDir?: string;
 };
 
-function resolvePrivateStorageDir(): string {
-  if (globalStore.__udvrantoStorageDir) {
-    return globalStore.__udvrantoStorageDir;
+function getPool(): Pool {
+  const connectionString = process.env.RECRUITMENT_DATABASE_URL;
+  if (!connectionString) {
+    throw new Error("RECRUITMENT_DATABASE_URL is required.");
   }
-  const localCandidate = path.resolve(process.cwd(), ".data", "recruitment");
+  return (globalStore.recruitmentPool ??= new Pool({
+    connectionString,
+    max: 5,
+    connectionTimeoutMillis: 5000,
+  }));
+}
+
+async function initializeRecruitmentStorage() {
+  const client = await getPool().connect();
   try {
-    fs.mkdirSync(path.join(localCandidate, "private-resumes"), { recursive: true });
-    const probe = path.join(localCandidate, ".write-probe");
-    fs.writeFileSync(probe, "ok");
-    fs.unlinkSync(probe);
-    globalStore.__udvrantoStorageDir = localCandidate;
-    return localCandidate;
-  } catch {
-    const tmpCandidate = path.resolve(os.tmpdir(), "udvranto-recruitment");
-    fs.mkdirSync(path.join(tmpCandidate, "private-resumes"), { recursive: true });
-    globalStore.__udvrantoStorageDir = tmpCandidate;
-    return tmpCandidate;
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(1357054801)");
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS recruitment_state (
+        id integer PRIMARY KEY CHECK (id = 1),
+        data jsonb NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS recruitment_resumes (
+        name text PRIMARY KEY,
+        content bytea NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS recruitment_sessions (
+        token_hash text PRIMARY KEY,
+        data jsonb NOT NULL,
+        expires_at timestamptz NOT NULL
+      )
+    `);
+    const state = await client.query("SELECT 1 FROM recruitment_state WHERE id = 1");
+    if (!state.rowCount) {
+      const legacyDir = process.env.RECRUITMENT_LEGACY_DIR;
+      const db: RecruitmentDatabaseSchema = legacyDir
+        ? JSON.parse(fs.readFileSync(path.join(legacyDir, "recruitment-db.json"), "utf8"))
+        : buildInitialSeedDatabase();
+      if (db.version !== 1 || ![db.departments, db.positions, db.applications, db.adminUsers, db.auditLogs].every(Array.isArray)) {
+        throw new Error("Unsupported recruitment database format.");
+      }
+      if (legacyDir) {
+        for (const app of db.applications) {
+          for (const doc of app.documents) {
+            if (!isResumeFileName(doc.storedFileName)) throw new Error("Invalid legacy resume name.");
+            const content = fs.readFileSync(path.join(legacyDir, "private-resumes", doc.storedFileName));
+            await client.query(
+              "INSERT INTO recruitment_resumes (name, content) VALUES ($1, $2)",
+              [doc.storedFileName, content],
+            );
+          }
+        }
+      }
+      await client.query("INSERT INTO recruitment_state VALUES (1, $1)", [db]);
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
   }
 }
 
-function getDbFilePath(): string {
-  return path.join(resolvePrivateStorageDir(), "recruitment-db.json");
-}
-
-export function getPrivateResumeDirectory(): string {
-  const dir = path.join(resolvePrivateStorageDir(), "private-resumes");
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+async function getRecruitmentPool() {
+  globalStore.recruitmentReady ??= initializeRecruitmentStorage().catch((error) => {
+    globalStore.recruitmentReady = undefined;
+    throw error;
+  });
+  await globalStore.recruitmentReady;
+  return getPool();
 }
 
 function buildInitialSeedDatabase(): RecruitmentDatabaseSchema {
@@ -308,39 +350,17 @@ function buildInitialSeedDatabase(): RecruitmentDatabaseSchema {
   };
 }
 
-export function readRecruitmentDb(): RecruitmentDatabaseSchema {
-  const dbPath = getDbFilePath();
-  if (fs.existsSync(dbPath)) {
-    try {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      const parsed = JSON.parse(raw) as RecruitmentDatabaseSchema;
-      if (parsed && Array.isArray(parsed.positions) && parsed.positions.length > 0) {
-        globalStore.__udvrantoRecruitmentDb = parsed;
-        return parsed;
-      }
-    } catch {
-      // Fall through to seed or in-memory
-    }
-  }
-
-  if (globalStore.__udvrantoRecruitmentDb) {
-    return globalStore.__udvrantoRecruitmentDb;
-  }
-
-  const seeded = buildInitialSeedDatabase();
-  globalStore.__udvrantoRecruitmentDb = seeded;
-  persistRecruitmentDb(seeded);
-  return seeded;
+export async function readRecruitmentDb(): Promise<RecruitmentDatabaseSchema> {
+  const pool = await getRecruitmentPool();
+  const { rows } = await pool.query<{ data: RecruitmentDatabaseSchema }>(
+    "SELECT data FROM recruitment_state WHERE id = 1",
+  );
+  return rows[0].data;
 }
 
-export function persistRecruitmentDb(db: RecruitmentDatabaseSchema): void {
-  globalStore.__udvrantoRecruitmentDb = db;
-  try {
-    const dbPath = getDbFilePath();
-    fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), "utf-8");
-  } catch (err) {
-    console.warn("[recruitment-store] Could not persist DB file:", err);
-  }
+export async function persistRecruitmentDb(db: RecruitmentDatabaseSchema): Promise<void> {
+  const pool = await getRecruitmentPool();
+  await pool.query("UPDATE recruitment_state SET data = $1 WHERE id = 1", [db]);
 }
 
 export function calculateActiveVacanciesCount(positions: StoredJobPosition[]): number {
@@ -367,8 +387,8 @@ export function calculateActiveVacanciesCount(positions: StoredJobPosition[]): n
   return total;
 }
 
-export function getPublicCareersPayload() {
-  const db = readRecruitmentDb();
+export async function getPublicCareersPayload() {
+  const db = await readRecruitmentDb();
   const publishedPositions = db.positions
     .filter((p) => p.isPublished)
     .sort((a, b) => a.roleNumber - b.roleNumber);
@@ -396,8 +416,8 @@ export function getPublicCareersPayload() {
   };
 }
 
-export function getPublicJobBySlug(slug: string): StoredJobPosition | undefined {
-  const db = readRecruitmentDb();
+export async function getPublicJobBySlug(slug: string): Promise<StoredJobPosition | undefined> {
+  const db = await readRecruitmentDb();
   return db.positions.find((p) => p.slug === slug && p.isPublished);
 }
 
@@ -429,60 +449,58 @@ export function verifyPasswordScrypt(
   }
 }
 
-function getSessionMap(): Map<string, AuthenticatedAdminSession> {
-  if (!globalStore.__udvrantoAdminSessions) {
-    globalStore.__udvrantoAdminSessions = new Map();
-  }
-  return globalStore.__udvrantoAdminSessions;
+function hashSessionToken(token: string) {
+  return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-export function createAdminSession(user: {
+export async function createAdminSession(user: {
   id: string;
   email: string;
   name: string;
   role: AdminRole;
   departmentSlug: string | null;
-}): AuthenticatedAdminSession {
+}): Promise<AuthenticatedAdminSession> {
   const token = crypto.randomBytes(32).toString("hex");
-  const session: AuthenticatedAdminSession = {
-    token,
+  const data = {
     userId: user.id,
     email: user.email,
     name: user.name,
     role: user.role,
     departmentSlug: user.departmentSlug,
-    expiresAt: Date.now() + 1000 * 60 * 60 * 8, // 8 hours
+    expiresAt: Date.now() + 8 * 60 * 60 * 1000,
   };
-  getSessionMap().set(token, session);
-  return session;
+  const pool = await getRecruitmentPool();
+  await pool.query("DELETE FROM recruitment_sessions WHERE expires_at <= now()");
+  await pool.query(
+    "INSERT INTO recruitment_sessions VALUES ($1, $2, $3)",
+    [hashSessionToken(token), data, new Date(data.expiresAt)],
+  );
+  return { ...data, token };
 }
 
-export function verifyAdminSessionFromRequest(
+export async function verifyAdminSessionFromRequest(
   request: Request
-): AuthenticatedAdminSession | null {
+): Promise<AuthenticatedAdminSession | null> {
   const authHeader = request.headers.get("authorization") || "";
-  if (!authHeader.toLowerCase().startsWith("bearer ")) {
-    return null;
-  }
+  if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
+
   const token = authHeader.slice(7).trim();
   if (!token) return null;
 
-  const sessionMap = getSessionMap();
-  const session = sessionMap.get(token);
-  if (!session) return null;
-
-  if (Date.now() > session.expiresAt) {
-    sessionMap.delete(token);
-    return null;
-  }
-  return session;
+  const pool = await getRecruitmentPool();
+  const { rows } = await pool.query<{ data: Omit<AuthenticatedAdminSession, "token"> }>(
+    "SELECT data FROM recruitment_sessions WHERE token_hash = $1 AND expires_at > now()",
+    [hashSessionToken(token)],
+  );
+  return rows[0] ? { ...rows[0].data, token } : null;
 }
 
-export function revokeAdminSession(token: string): void {
-  getSessionMap().delete(token);
+export async function revokeAdminSession(token: string): Promise<void> {
+  const pool = await getRecruitmentPool();
+  await pool.query("DELETE FROM recruitment_sessions WHERE token_hash = $1", [hashSessionToken(token)]);
 }
 
-export function recordAuditLog(params: {
+export async function recordAuditLog(params: {
   actorEmail: string;
   actorName: string;
   actorRole: string;
@@ -490,8 +508,8 @@ export function recordAuditLog(params: {
   entityType: string;
   entityId: string;
   summary: string;
-}): void {
-  const db = readRecruitmentDb();
+}): Promise<void> {
+  const db = await readRecruitmentDb();
   db.auditLogs.unshift({
     id: `audit-${crypto.randomUUID()}`,
     actorEmail: params.actorEmail,
@@ -506,7 +524,7 @@ export function recordAuditLog(params: {
   if (db.auditLogs.length > 500) {
     db.auditLogs = db.auditLogs.slice(0, 500);
   }
-  persistRecruitmentDb(db);
+  await persistRecruitmentDb(db);
 }
 
 // =========================================================
@@ -604,79 +622,46 @@ export function validateResumeBuffer(
   return { valid: false, error: "Unsupported file format." };
 }
 
-export function savePrivateResumeFile(
-  originalFileName: string,
+function isResumeFileName(name: string) {
+  return /^cv-[a-f0-9-]+\.(pdf|docx)$/i.test(name);
+}
+
+export async function savePrivateResumeFile(
   detectedType: "pdf" | "docx",
-  buffer: Buffer
-): {
-  storedFileName: string;
-  sha256Checksum: string;
-  storagePath: string;
-} {
-  const baseDir = path.resolve(getPrivateResumeDirectory());
-  const randomId = crypto.randomUUID();
-  const ext = detectedType === "pdf" ? ".pdf" : ".docx";
-  const storedFileName = `cv-${randomId}${ext}`;
-  const resolvedPath = path.resolve(baseDir, storedFileName);
-
-  // Strict path confinement check
-  if (!resolvedPath.startsWith(baseDir + path.sep)) {
-    throw new Error("Path traversal blocked.");
-  }
-
-  const sha256Checksum = crypto
-    .createHash("sha256")
-    .update(buffer)
-    .digest("hex");
-
-  fs.writeFileSync(resolvedPath, buffer);
-  return {
-    storedFileName,
-    sha256Checksum,
-    storagePath: resolvedPath,
-  };
+  buffer: Buffer,
+) {
+  const storedFileName = `cv-${crypto.randomUUID()}.${detectedType}`;
+  const sha256Checksum = crypto.createHash("sha256").update(buffer).digest("hex");
+  const pool = await getRecruitmentPool();
+  await pool.query(
+    "INSERT INTO recruitment_resumes (name, content) VALUES ($1, $2)",
+    [storedFileName, buffer],
+  );
+  return { storedFileName, sha256Checksum };
 }
 
-export function readPrivateResumeFile(storedFileName: string): Buffer | null {
-  // Block any directory separators or unusual file names
-  if (!/^cv-[a-f0-9-]+\.(pdf|docx)$/i.test(storedFileName)) {
-    return null;
-  }
-  const baseDir = path.resolve(getPrivateResumeDirectory());
-  const resolvedPath = path.resolve(baseDir, storedFileName);
-  if (!resolvedPath.startsWith(baseDir + path.sep)) {
-    return null;
-  }
-  if (!fs.existsSync(resolvedPath)) {
-    return null;
-  }
-  return fs.readFileSync(resolvedPath);
+export async function readPrivateResumeFile(storedFileName: string): Promise<Buffer | null> {
+  if (!isResumeFileName(storedFileName)) return null;
+  const pool = await getRecruitmentPool();
+  const { rows } = await pool.query<{ content: Buffer }>(
+    "SELECT content FROM recruitment_resumes WHERE name = $1",
+    [storedFileName],
+  );
+  return rows[0]?.content ?? null;
 }
 
-export function deletePrivateResumeFile(storedFileName: string): void {
-  if (!/^cv-[a-f0-9-]+\.(pdf|docx)$/i.test(storedFileName)) {
-    return;
-  }
-  const baseDir = path.resolve(getPrivateResumeDirectory());
-  const resolvedPath = path.resolve(baseDir, storedFileName);
-  if (!resolvedPath.startsWith(baseDir + path.sep)) {
-    return;
-  }
-  try {
-    if (fs.existsSync(resolvedPath)) {
-      fs.unlinkSync(resolvedPath);
-    }
-  } catch {
-    // ignore cleanup error
-  }
+export async function deletePrivateResumeFile(storedFileName: string): Promise<void> {
+  if (!isResumeFileName(storedFileName)) return;
+  const pool = await getRecruitmentPool();
+  await pool.query("DELETE FROM recruitment_resumes WHERE name = $1", [storedFileName]);
 }
 
-export function activateProposedPhase(
+export async function activateProposedPhase(
   phaseId: ProposedPhaseId,
   mode: "ACTIVATE" | "REVERT_TO_TALENT_POOL",
   actor: { email: string; name: string; role: string }
-): StoredJobPosition[] {
-  const db = readRecruitmentDb();
+): Promise<StoredJobPosition[]> {
+  const db = await readRecruitmentDb();
   const phase = PROPOSED_RECRUITMENT_PHASES.find((p) => p.id === phaseId);
   if (!phase) {
     throw new Error("Invalid recruitment phase.");
@@ -699,8 +684,8 @@ export function activateProposedPhase(
     }
   }
 
-  persistRecruitmentDb(db);
-  recordAuditLog({
+  await persistRecruitmentDb(db);
+  await recordAuditLog({
     actorEmail: actor.email,
     actorName: actor.name,
     actorRole: actor.role,

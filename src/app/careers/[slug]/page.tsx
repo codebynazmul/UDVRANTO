@@ -19,7 +19,7 @@ export async function generateMetadata({
   params,
 }: CareerRolePageProps): Promise<Metadata> {
   const { slug } = await params;
-  const job = getPublicJobBySlug(slug);
+  const job = await getPublicJobBySlug(slug);
 
   if (!job) {
     return {
@@ -67,13 +67,13 @@ export default async function CareerRoleDetailPage({
   params,
 }: CareerRolePageProps) {
   const { slug } = await params;
-  const job = getPublicJobBySlug(slug);
+  const job = await getPublicJobBySlug(slug);
 
   if (!job) {
     notFound();
   }
 
-  const payload = getPublicCareersPayload();
+  const payload = await getPublicCareersPayload();
   const relatedRoles = payload.positions
     .filter(
       (p) => p.departmentSlug === job.departmentSlug && p.slug !== job.slug

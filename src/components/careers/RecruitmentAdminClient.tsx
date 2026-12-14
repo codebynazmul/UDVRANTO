@@ -15,7 +15,6 @@ import {
   FileText,
   Filter,
   Kanban,
-  KeyRound,
   Layers,
   Loader2,
   Lock,
@@ -91,11 +90,8 @@ interface OverviewPayload {
 export function RecruitmentAdminClient() {
   // In-memory session token (never persisted to localStorage/sessionStorage per security rules)
   const [bearerToken, setBearerToken] = useState<string | null>(null);
-  const [authChecking, setAuthChecking] = useState(true);
-  const [requiresFirstRunSetup, setRequiresFirstRunSetup] = useState(false);
 
   // Auth form fields
-  const [authName, setAuthName] = useState("UDVRANTO Founder");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
@@ -180,28 +176,6 @@ export function RecruitmentAdminClient() {
   );
   const [busyAction, setBusyAction] = useState(false);
 
-  // Check initial auth status
-  useEffect(() => {
-    let mounted = true;
-    async function checkStatus() {
-      try {
-        const res = await fetch("/api/recruitment/admin/auth");
-        const data = await res.json();
-        if (mounted && data.ok) {
-          setRequiresFirstRunSetup(Boolean(data.requiresFirstRunSetup));
-        }
-      } catch {
-        // ignore
-      } finally {
-        if (mounted) setAuthChecking(false);
-      }
-    }
-    checkStatus();
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
   const fetchOverview = useCallback(async (token: string) => {
     setLoadingOverview(true);
     try {
@@ -238,13 +212,11 @@ export function RecruitmentAdminClient() {
     setAuthLoading(true);
 
     try {
-      const action = requiresFirstRunSetup ? "claim" : "login";
       const res = await fetch("/api/recruitment/admin/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action,
-          name: authName.trim(),
+          action: "login",
           email: authEmail.trim(),
           password: authPassword,
         }),
@@ -254,7 +226,6 @@ export function RecruitmentAdminClient() {
         throw new Error(data.error || "Authentication failed.");
       }
 
-      setRequiresFirstRunSetup(false);
       setBearerToken(data.token);
       setAuthPassword("");
       await fetchOverview(data.token);
@@ -685,17 +656,6 @@ export function RecruitmentAdminClient() {
   // =========================================================
   // RENDER: LOADING OR AUTHENTICATION SCREEN
   // =========================================================
-  if (authChecking) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#050810] text-slate-200">
-        <div className="flex items-center gap-3 text-sm">
-          <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
-          <span>Initializing UDVRANTO Recruitment Security...</span>
-        </div>
-      </div>
-    );
-  }
-
   if (!bearerToken || !overview) {
     return (
       <div className="flex min-h-screen flex-col justify-center bg-[#050810] px-4 py-12 text-slate-100">
@@ -709,17 +669,13 @@ export function RecruitmentAdminClient() {
                 UDVRANTO STUDIO · HR PORTAL
               </div>
               <h1 className="text-xl font-extrabold text-white">
-                {requiresFirstRunSetup
-                  ? "Initialize Founder Admin"
-                  : "Recruitment Admin Sign-In"}
+                Recruitment Admin Sign-In
               </h1>
             </div>
           </div>
 
           <p className="mt-4 text-xs leading-relaxed text-slate-400">
-            {requiresFirstRunSetup
-              ? "No administrator password is set in RECRUITMENT_ADMIN_PASSWORD and no Founder account has been claimed yet. Create your scrypt-encrypted Founder / Super Admin credentials below to unlock the Recruitment Portal."
-              : "Sign in with your Founder, HR Admin, or Department Lead credentials to manage vacancies, evaluate candidates, and download private resumes."}
+            Sign in to manage vacancies, evaluate candidates, and download private resumes.
           </p>
 
           {authError && (
@@ -730,29 +686,12 @@ export function RecruitmentAdminClient() {
           )}
 
           <form onSubmit={handleAuthSubmit} className="mt-6 space-y-4">
-            {requiresFirstRunSetup && (
-              <div>
-                <label className="block text-xs font-medium text-slate-300">
-                  Founder Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={authName}
-                  onChange={(e) => setAuthName(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#050810] px-3.5 py-2.5 text-sm text-white focus:border-sky-400 focus:outline-none"
-                />
-              </div>
-            )}
-
             <div>
               <label className="block text-xs font-medium text-slate-300">
-                Administrator Email{" "}
-                {requiresFirstRunSetup ? "*" : "(Optional if using ENV password)"}
+                Administrator Email (optional for the deployment Founder)
               </label>
               <input
                 type="email"
-                required={requiresFirstRunSetup}
                 value={authEmail}
                 onChange={(e) => setAuthEmail(e.target.value)}
                 placeholder="founder@udvranto.com"
@@ -762,14 +701,11 @@ export function RecruitmentAdminClient() {
 
             <div>
               <label className="block text-xs font-medium text-slate-300">
-                {requiresFirstRunSetup
-                  ? "Create Administrator Password (min 8 chars) *"
-                  : "Administrator Password *"}
+                Administrator Password *
               </label>
               <input
                 type="password"
                 required
-                minLength={requiresFirstRunSetup ? 8 : 1}
                 value={authPassword}
                 onChange={(e) => setAuthPassword(e.target.value)}
                 placeholder="••••••••••••"
@@ -786,11 +722,6 @@ export function RecruitmentAdminClient() {
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>Authenticating...</span>
-                </>
-              ) : requiresFirstRunSetup ? (
-                <>
-                  <KeyRound className="h-4 w-4" />
-                  <span>Claim Founder Account &amp; Enter Dashboard</span>
                 </>
               ) : (
                 <>

@@ -429,22 +429,6 @@ export function verifyPasswordScrypt(
   }
 }
 
-export function getAdminAuthStatus(): {
-  envConfigured: boolean;
-  hasClaimedAdmin: boolean;
-  requiresFirstRunSetup: boolean;
-} {
-  const envPass = (process.env.RECRUITMENT_ADMIN_PASSWORD || "").trim();
-  const envConfigured = envPass.length > 0;
-  const db = readRecruitmentDb();
-  const hasClaimedAdmin = db.adminUsers.some((u) => u.isActive);
-  return {
-    envConfigured,
-    hasClaimedAdmin,
-    requiresFirstRunSetup: !envConfigured && !hasClaimedAdmin,
-  };
-}
-
 function getSessionMap(): Map<string, AuthenticatedAdminSession> {
   if (!globalStore.__udvrantoAdminSessions) {
     globalStore.__udvrantoAdminSessions = new Map();

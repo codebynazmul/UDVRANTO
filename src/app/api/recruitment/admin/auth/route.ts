@@ -3,8 +3,6 @@ import { NextResponse } from "next/server";
 
 import {
   createAdminSession,
-  getAdminAuthStatus,
-  hashPasswordScrypt,
   persistRecruitmentDb,
   readRecruitmentDb,
   recordAuditLog,
@@ -17,12 +15,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const status = getAdminAuthStatus();
   const currentSession = verifyAdminSessionFromRequest(request);
 
   return NextResponse.json({
     ok: true,
-    ...status,
     authenticated: Boolean(currentSession),
     session: currentSession
       ? {
@@ -48,92 +44,6 @@ export async function POST(request: Request) {
         revokeAdminSession(token);
       }
       return NextResponse.json({ ok: true });
-    }
-
-    if (action === "claim") {
-      const status = getAdminAuthStatus();
-      if (!status.requiresFirstRunSetup) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              "First-run administrator setup has already been completed. Please sign in with your administrator credentials.",
-          },
-          { status: 403 }
-        );
-      }
-
-      const name = String(body.name || "").trim() || "UDVRANTO Founder";
-      const email = String(body.email || "")
-        .trim()
-        .toLowerCase();
-      const password = String(body.password || "");
-
-      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return NextResponse.json(
-          { ok: false, error: "Please enter a valid administrator email address." },
-          { status: 400 }
-        );
-      }
-
-      if (!password || password.length < 8) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: "Administrator password must be at least 8 characters long.",
-          },
-          { status: 400 }
-        );
-      }
-
-      const { hash, salt } = hashPasswordScrypt(password);
-      const db = readRecruitmentDb();
-      const now = new Date().toISOString();
-      const newAdmin = {
-        id: `admin-${crypto.randomUUID()}`,
-        email,
-        name,
-        role: "FOUNDER" as const,
-        departmentSlug: null,
-        passwordHash: hash,
-        passwordSalt: salt,
-        isActive: true,
-        lastLoginAt: now,
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      db.adminUsers.push(newAdmin);
-      persistRecruitmentDb(db);
-
-      recordAuditLog({
-        actorEmail: email,
-        actorName: name,
-        actorRole: "FOUNDER",
-        action: "FIRST_RUN_ADMIN_CLAIMED",
-        entityType: "ADMIN_USER",
-        entityId: newAdmin.id,
-        summary: `Initialized first-run Founder recruitment administrator account (${email}).`,
-      });
-
-      const session = createAdminSession({
-        id: newAdmin.id,
-        email: newAdmin.email,
-        name: newAdmin.name,
-        role: newAdmin.role,
-        departmentSlug: null,
-      });
-
-      return NextResponse.json({
-        ok: true,
-        token: session.token,
-        user: {
-          email: session.email,
-          name: session.name,
-          role: session.role,
-          departmentSlug: session.departmentSlug,
-        },
-      });
     }
 
     if (action === "login") {

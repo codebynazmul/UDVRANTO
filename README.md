@@ -23,3 +23,11 @@ Before switching an app's `status` to `"live"` and deploying:
 ##
 1. have to add cloudflare i am not a robot checkbox
 2. add an ai assistant
+
+## Recruitment administration
+
+Provision the initial Founder through the deployment environment by setting
+`RECRUITMENT_ADMIN_PASSWORD` to a strong, unique password and
+`RECRUITMENT_ADMIN_EMAIL` to the Founder’s email address. Sign in at
+`/admin/recruitment` and create individual staff accounts from the Team tab.
+Existing administrator accounts can still sign in with their stored credentials.

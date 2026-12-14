@@ -2054,19 +2054,27 @@ export function RecruitmentAdminClient() {
                     <option value="FOUNDER_REVIEW">Founder Review</option>
                   </select>
                   <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="datetime-local"
-                      value={intDateTime}
-                      onChange={(e) => setIntDateTime(e.target.value)}
-                      className="rounded-xl border border-white/10 bg-[#0b0f19] px-3 py-2 text-xs text-white"
-                    />
-                    <input
-                      type="number"
-                      value={intDuration}
-                      onChange={(e) => setIntDuration(e.target.value)}
-                      placeholder="Minutes (45)"
-                      className="rounded-xl border border-white/10 bg-[#0b0f19] px-3 py-2 text-xs text-white"
-                    />
+                    <label className="text-xs text-slate-300">
+                      Date and time (your local time)
+                      <input
+                        type="datetime-local"
+                        value={intDateTime}
+                        onChange={(e) => setIntDateTime(e.target.value)}
+                        className="mt-1 block w-full rounded-xl border border-white/10 bg-[#0b0f19] px-3 py-2 text-xs text-white"
+                      />
+                    </label>
+                    <label className="text-xs text-slate-300">
+                      Duration (15–240 minutes)
+                      <input
+                        type="number"
+                        min={15}
+                        max={240}
+                        step={1}
+                        value={intDuration}
+                        onChange={(e) => setIntDuration(e.target.value)}
+                        className="mt-1 block w-full rounded-xl border border-white/10 bg-[#0b0f19] px-3 py-2 text-xs text-white"
+                      />
+                    </label>
                   </div>
                   <input
                     type="text"
@@ -2100,7 +2108,7 @@ export function RecruitmentAdminClient() {
                           action: "schedule_interview",
                           applicationId: selectedApplication.id,
                           stage: intStage,
-                          scheduledAt: intDateTime,
+                          scheduledAt: new Date(intDateTime).toISOString(),
                           durationMinutes: Number(intDuration || 45),
                           meetingLink: intMeetingLink,
                           interviewerName:

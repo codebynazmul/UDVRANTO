@@ -302,17 +302,24 @@ export async function POST(request: Request) {
         | "DEPARTMENT_LEAD_INTERVIEW"
         | "FOUNDER_REVIEW";
       const scheduledAt = String(body.scheduledAt || "").trim();
-      const durationMinutes = Number(body.durationMinutes || 45);
+      const durationMinutes = body.durationMinutes ?? 45;
       const meetingLink = String(body.meetingLink || "").trim() || null;
       const interviewerName =
         String(body.interviewerName || "").trim() || session.name;
       const summaryNotes = String(body.summaryNotes || "").trim() || null;
       const sendInvitationEmail = Boolean(body.sendInvitationEmail);
 
-      if (!scheduledAt || Number.isNaN(Date.parse(scheduledAt))) {
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(scheduledAt) || !Number.isFinite(Date.parse(scheduledAt))) {
         return NextResponse.json(
-          { ok: false, error: "Please provide a valid interview date and time." },
+          { ok: false, error: "Please provide a valid interview date, time, and time zone." },
           { status: 400 }
+        );
+      }
+
+      if (!Number.isInteger(durationMinutes) || durationMinutes < 15 || durationMinutes > 240) {
+        return NextResponse.json(
+          { ok: false, error: "Interview duration must be 15 to 240 whole minutes." },
+          { status: 400 },
         );
       }
 
@@ -322,7 +329,7 @@ export async function POST(request: Request) {
         id: `int-${crypto.randomUUID()}`,
         stage,
         scheduledAt: scheduledIso,
-        durationMinutes: Math.max(15, Math.min(240, durationMinutes)),
+        durationMinutes,
         meetingLink,
         interviewerName,
         status: "SCHEDULED",

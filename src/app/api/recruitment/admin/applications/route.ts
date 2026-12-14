@@ -16,6 +16,7 @@ import {
   recordAuditLog,
   verifyAdminSessionFromRequest,
   type StoredApplication,
+  type StoredInterview,
 } from "@/lib/recruitment-store";
 
 export const runtime = "nodejs";
@@ -46,6 +47,31 @@ function canAccessApplication(
     );
   }
   return false;
+}
+
+function sendInterviewInvitation(app: StoredApplication, interview: StoredInterview) {
+  const stageLabels = {
+    FOUNDER_REVIEW: "Founder Review",
+    HR_SCREENING: "HR Screening",
+    DEPARTMENT_LEAD_INTERVIEW: "Department Lead Interview",
+  };
+  const stageLabel = stageLabels[interview.stage];
+  return sendCandidateStageNotificationEmail({
+    candidateName: app.fullName,
+    candidateEmail: app.email,
+    positionTitle: app.appliedPositionTitle,
+    referenceId: app.referenceId,
+    notificationType: "INTERVIEW_INVITATION",
+    newStatusLabel: stageLabel,
+    customMessage: interview.summaryNotes || undefined,
+    interviewDetails: {
+      stageLabel,
+      scheduledAtIso: interview.scheduledAt,
+      durationMinutes: interview.durationMinutes,
+      meetingLink: interview.meetingLink,
+      interviewerName: interview.interviewerName,
+    },
+  });
 }
 
 export async function POST(request: Request) {
@@ -325,7 +351,7 @@ export async function POST(request: Request) {
 
       const scheduledIso = new Date(scheduledAt).toISOString();
 
-      app.interviews.unshift({
+      const interview: StoredInterview = {
         id: `int-${crypto.randomUUID()}`,
         stage,
         scheduledAt: scheduledIso,
@@ -335,7 +361,8 @@ export async function POST(request: Request) {
         status: "SCHEDULED",
         summaryNotes,
         createdAt: now,
-      });
+      };
+      app.interviews.unshift(interview);
       app.updatedAt = now;
 
       await persistRecruitmentDb(db);
@@ -350,38 +377,22 @@ export async function POST(request: Request) {
         summary: `Scheduled ${stage} interview for ${app.fullName} (${app.referenceId}) with ${interviewerName}.`,
       });
 
-      let emailResult: EmailNotificationResult | null = null;
-      if (sendInvitationEmail) {
-        const stageLabel =
-          stage === "FOUNDER_REVIEW"
-            ? "Founder Review"
-            : stage === "HR_SCREENING"
-              ? "HR Screening"
-              : "Department Lead Interview";
-
-        emailResult = await sendCandidateStageNotificationEmail({
-          candidateName: app.fullName,
-          candidateEmail: app.email,
-          positionTitle: app.appliedPositionTitle,
-          referenceId: app.referenceId,
-          notificationType: "INTERVIEW_INVITATION",
-          newStatusLabel: stageLabel,
-          customMessage: summaryNotes || undefined,
-          interviewDetails: {
-            stageLabel,
-            scheduledAtIso: scheduledIso,
-            durationMinutes,
-            meetingLink,
-            interviewerName,
-          },
-        });
-      }
+      const emailResult = sendInvitationEmail ? await sendInterviewInvitation(app, interview) : null;
 
       return NextResponse.json({
         ok: true,
         application: app,
         emailResult,
       });
+    }
+
+    if (action === "send_interview_invite") {
+      const interview = app.interviews.find((item) => item.id === body.interviewId);
+      if (!interview || interview.status !== "SCHEDULED" || Date.parse(interview.scheduledAt) <= Date.now()) {
+        return NextResponse.json({ ok: false, error: "No upcoming interview found." }, { status: 404 });
+      }
+      const emailResult = await sendInterviewInvitation(app, interview);
+      return NextResponse.json({ ok: true, emailResult });
     }
 
     if (action === "toggle_archive") {

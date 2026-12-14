@@ -382,7 +382,7 @@ export function RecruitmentAdminClient() {
     payload: Record<string, unknown>,
     successMessage: string
   ) => {
-    if (!bearerToken) return;
+    if (!bearerToken) return false;
     setBusyAction(true);
     setBannerNotice(null);
     try {
@@ -398,13 +398,24 @@ export function RecruitmentAdminClient() {
       if (!res.ok || !data.ok) {
         throw new Error(data.error || "Operation failed.");
       }
-      setBannerNotice({ type: "success", text: successMessage });
-      await fetchOverview(bearerToken);
+      if (data.emailResult && !data.emailResult.delivered) {
+        setBannerNotice({
+          type: "error",
+          text: payload.action === "send_interview_invite"
+            ? "The invitation could not be sent. Try again once email delivery is available."
+            : "Changes saved. The candidate email could not be sent.",
+        });
+      } else {
+        setBannerNotice({ type: "success", text: successMessage });
+      }
+      if (payload.action !== "send_interview_invite") await fetchOverview(bearerToken);
+      return true;
     } catch (err) {
       setBannerNotice({
         type: "error",
         text: err instanceof Error ? err.message : "Action failed.",
       });
+      return false;
     } finally {
       setBusyAction(false);
     }
@@ -2102,8 +2113,8 @@ export function RecruitmentAdminClient() {
                   <button
                     type="button"
                     disabled={busyAction || !intDateTime}
-                    onClick={() => {
-                      performApplicationAction(
+                    onClick={async () => {
+                      const saved = await performApplicationAction(
                         {
                           action: "schedule_interview",
                           applicationId: selectedApplication.id,
@@ -2118,9 +2129,11 @@ export function RecruitmentAdminClient() {
                         },
                         "Scheduled candidate interview."
                       );
-                      setIntDateTime("");
-                      setIntMeetingLink("");
-                      setIntNotes("");
+                      if (saved) {
+                        setIntDateTime("");
+                        setIntMeetingLink("");
+                        setIntNotes("");
+                      }
                     }}
                     className="w-full rounded-xl bg-sky-500/20 px-3 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/30 disabled:opacity-50"
                   >
@@ -2128,6 +2141,12 @@ export function RecruitmentAdminClient() {
                   </button>
                 </div>
               </div>
+
+              {bannerNotice && (
+                <p role="status" className={bannerNotice.type === "error" ? "text-sm text-rose-300" : "text-sm text-emerald-300"}>
+                  {bannerNotice.text}
+                </p>
+              )}
 
               {/* 5. Internal HR Notes & Timeline */}
               <div className="rounded-2xl border border-white/10 bg-[#050810] p-5 space-y-4">
@@ -2229,6 +2248,20 @@ export function RecruitmentAdminClient() {
                           Interviewer: {iv.interviewerName}{" "}
                           {iv.meetingLink ? `· ${iv.meetingLink}` : ""}
                         </div>
+                        {iv.status === "SCHEDULED" && (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => performApplicationAction({
+                              action: "send_interview_invite",
+                              applicationId: selectedApplication.id,
+                              interviewId: iv.id,
+                            }, "Interview invitation sent.")}
+                            className="mt-2 rounded border border-sky-500/35 px-2 py-1 text-sky-300 disabled:opacity-50"
+                          >
+                            Send invitation
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>

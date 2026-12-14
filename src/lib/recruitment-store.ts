@@ -211,6 +211,15 @@ export interface AuthenticatedAdminSession {
   expiresAt: number;
 }
 
+export function canAccessApplication(
+  session: Pick<AuthenticatedAdminSession, "userId" | "departmentSlug" | "role">,
+  app: StoredApplication,
+): boolean {
+  return session.role === "FOUNDER" || session.role === "HR_ADMIN" ||
+    (session.role === "DEPARTMENT_LEAD" &&
+      (app.assignedLeadId === session.userId || app.preferredDepartmentSlug === session.departmentSlug));
+}
+
 const globalStore = globalThis as typeof globalThis & {
   recruitmentPool?: Pool;
   recruitmentReady?: Promise<void>;

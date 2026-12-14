@@ -10,6 +10,7 @@ import {
   type EmailNotificationResult,
 } from "@/lib/recruitment-mail";
 import {
+  canAccessApplication,
   deleteApplication,
   persistRecruitmentDb,
   readRecruitmentDb,
@@ -25,29 +26,6 @@ export const dynamic = "force-dynamic";
 const ALLOWED_PIPELINE_STATUSES = new Set<PipelineStatus>(
   PIPELINE_STAGES.map((s) => s.id)
 );
-
-function canAccessApplication(
-  session: {
-    userId: string;
-    role: string;
-    departmentSlug: string | null;
-  },
-  app: StoredApplication
-): boolean {
-  if (session.role === "FOUNDER" || session.role === "HR_ADMIN") {
-    return true;
-  }
-  if (session.role === "DEPARTMENT_LEAD") {
-    return (
-      app.assignedLeadId === session.userId ||
-      Boolean(
-        session.departmentSlug &&
-          app.preferredDepartmentSlug === session.departmentSlug
-      )
-    );
-  }
-  return false;
-}
 
 function sendInterviewInvitation(app: StoredApplication, interview: StoredInterview) {
   const stageLabels = {
@@ -72,6 +50,19 @@ function sendInterviewInvitation(app: StoredApplication, interview: StoredInterv
       interviewerName: interview.interviewerName,
     },
   });
+}
+
+export async function GET(request: Request) {
+  const session = await verifyAdminSessionFromRequest(request);
+  if (!session) return NextResponse.json({ ok: false, error: "Unauthorized." }, { status: 401 });
+
+  const id = new URL(request.url).searchParams.get("id");
+  const db = await readRecruitmentDb();
+  const application = db.applications.find((item) => item.id === id);
+  if (!application || !canAccessApplication(session, application)) {
+    return NextResponse.json({ ok: false, error: "Application not found." }, { status: 404 });
+  }
+  return NextResponse.json({ ok: true, application }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(request: Request) {

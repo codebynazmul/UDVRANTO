@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import {
+  canAccessApplication,
   readPrivateResumeFile,
   readRecruitmentDb,
   recordAuditLog,
@@ -49,22 +50,11 @@ export async function GET(
     );
   }
 
-  // RBAC: Department Leads may only download resumes for candidates in their department or assigned to them
-  if (session.role === "DEPARTMENT_LEAD") {
-    const allowed =
-      matchedApp.assignedLeadId === session.userId ||
-      (session.departmentSlug &&
-        matchedApp.preferredDepartmentSlug === session.departmentSlug);
-    if (!allowed) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error:
-            "Access denied. You are not authorized to download this candidate's resume.",
-        },
-        { status: 403 }
-      );
-    }
+  if (!canAccessApplication(session, matchedApp)) {
+    return NextResponse.json(
+      { ok: false, error: "Access denied to this candidate’s résumé." },
+      { status: 403 },
+    );
   }
 
   const fileBuffer = await readPrivateResumeFile(matchedDoc.storedFileName);

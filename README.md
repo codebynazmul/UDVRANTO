@@ -83,3 +83,4 @@ where the widget expects a text stream. For browser API traffic that needs a
 challenge, use [Turnstile pre-clearance](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/)
 and retain request rate limits. On Vercel, verify that the Git commit author is
 connected to a member of the project team so production deploys can run.
+Developed by Udvranto Studio.

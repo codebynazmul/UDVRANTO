@@ -67,3 +67,19 @@ To test the built recruitment API, set `TEST_RECRUITMENT_DATABASE_URL` to a
 disposable PostgreSQL database and run `npm run test:recruitment` after the build.
 The test runner starts the standalone app on loopback with synthetic data and
 creates and drops its own schema.
+
+## Site assistant
+
+Set `GEMINI_API_KEY` on the server to enable live replies. The assistant uses
+`gemini-3.5-flash-lite` by default. Set `GEMINI_MODEL` only if the deployment
+needs a different primary model. Live replies use the same PostgreSQL
+connection as the shared request limiter. If Gemini or the limiter is
+unavailable, the widget can still show basic help about services and contacting
+the studio.
+
+If live chat requests return `cf-mitigated: challenge`, look up the matching
+request in Cloudflare Security Events. An interstitial challenge returns HTML
+where the widget expects a text stream. For browser API traffic that needs a
+challenge, use [Turnstile pre-clearance](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/)
+and retain request rate limits. On Vercel, verify that the Git commit author is
+connected to a member of the project team so production deploys can run.

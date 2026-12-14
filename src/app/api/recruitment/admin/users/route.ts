@@ -7,6 +7,7 @@ import {
   persistRecruitmentDb,
   readRecruitmentDb,
   recordAuditLog,
+  toggleAdminActive,
   verifyAdminSessionFromRequest,
 } from "@/lib/recruitment-store";
 
@@ -145,35 +146,17 @@ export async function POST(request: Request) {
 
     if (action === "toggle_active") {
       const userId = String(body.userId || "").trim();
-      const targetUser = db.adminUsers.find((u) => u.id === userId);
-      if (!targetUser) {
+      const users = await toggleAdminActive(userId, session);
+      if (!users) {
         return NextResponse.json(
           { ok: false, error: "Administrator account not found." },
-          { status: 404 }
+          { status: 404 },
         );
       }
 
-      targetUser.isActive = !targetUser.isActive;
-      targetUser.updatedAt = new Date().toISOString();
-      await persistRecruitmentDb(db);
-
-      await recordAuditLog({
-        actorEmail: session.email,
-        actorName: session.name,
-        actorRole: session.role,
-        action: targetUser.isActive
-          ? "ADMIN_USER_ENABLED"
-          : "ADMIN_USER_DISABLED",
-        entityType: "ADMIN_USER",
-        entityId: targetUser.id,
-        summary: `${targetUser.isActive ? "Enabled" : "Disabled"} ${
-          targetUser.role
-        } account for ${targetUser.name} (${targetUser.email}).`,
-      });
-
       return NextResponse.json({
         ok: true,
-        adminUsers: db.adminUsers.map((u) => ({
+        adminUsers: users.map((u) => ({
           id: u.id,
           email: u.email,
           name: u.name,

@@ -565,7 +565,16 @@ export async function verifyAdminSessionFromRequest(
 
   const pool = await getRecruitmentPool();
   const { rows } = await pool.query<{ data: Omit<AuthenticatedAdminSession, "token"> }>(
-    "SELECT data FROM recruitment_sessions WHERE token_hash = $1 AND expires_at > now()",
+    `SELECT sessions.data
+     FROM recruitment_sessions AS sessions
+     WHERE token_hash = $1 AND expires_at > now() AND (
+       sessions.data->>'userId' = 'env-founder-admin' OR EXISTS (
+         SELECT 1 FROM recruitment_state AS state,
+         LATERAL jsonb_array_elements(state.data->'adminUsers') AS admin_user
+         WHERE state.id = 1 AND admin_user->>'id' = sessions.data->>'userId'
+         AND admin_user->>'isActive' = 'true'
+       )
+     )`,
     [hashSessionToken(token)],
   );
   return rows[0] ? { ...rows[0].data, token } : null;
@@ -574,6 +583,29 @@ export async function verifyAdminSessionFromRequest(
 export async function revokeAdminSession(token: string): Promise<void> {
   const pool = await getRecruitmentPool();
   await pool.query("DELETE FROM recruitment_sessions WHERE token_hash = $1", [hashSessionToken(token)]);
+}
+
+export async function toggleAdminActive(userId: string, actor: AuthenticatedAdminSession) {
+  return updateRecruitmentDb(async (db, client) => {
+    const user = db.adminUsers.find((item) => item.id === userId);
+    if (!user) return null;
+
+    user.isActive = !user.isActive;
+    user.updatedAt = new Date().toISOString();
+    if (!user.isActive) {
+      await client.query("DELETE FROM recruitment_sessions WHERE data->>'userId' = $1", [userId]);
+    }
+    appendAuditLog(db, {
+      actorEmail: actor.email,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: user.isActive ? "ADMIN_USER_ENABLED" : "ADMIN_USER_DISABLED",
+      entityType: "ADMIN_USER",
+      entityId: user.id,
+      summary: `${user.isActive ? "Enabled" : "Disabled"} ${user.role} account for ${user.name} (${user.email}).`,
+    });
+    return db.adminUsers;
+  });
 }
 
 type AuditEntry = Omit<StoredAuditLog, "id" | "createdAt">;

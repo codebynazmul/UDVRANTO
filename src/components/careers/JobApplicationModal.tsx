@@ -243,10 +243,17 @@ export function JobApplicationModal({
         body: formData,
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
+      if (res.headers.get("cf-mitigated") === "challenge") {
         throw new Error(
-          data.error || "Unable to submit your application. Please try again."
+          "A security check blocked your submission. Your form is still filled in. Please try again in a few minutes."
+        );
+      }
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.ok !== true) {
+        throw new Error(
+          (typeof data?.error === "string" && data.error) ||
+            "Unable to submit your application. Please try again."
         );
       }
 

@@ -1,5 +1,6 @@
 import { ApiError, GoogleGenAI, ThinkingLevel, type Content } from "@google/genai";
 import { getBasicChatReply } from "@/lib/chat-help";
+import { consumeRequestLimit, trustedClientIdentifier } from "@/lib/recruitment-store";
 import { readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
 const DEFAULT_MODEL = "gemini-3.5-flash-lite";
@@ -105,7 +106,17 @@ export async function POST(request: Request) {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return fallback();
 
-  // shortcut: no rate limit, so anyone can spend the Gemini quota; restore consumeRequestLimit before going public
+  try {
+    const client = trustedClientIdentifier(request);
+    if (!(await consumeRequestLimit("chat", 120, 60)) ||
+      (client && !(await consumeRequestLimit("chat-client", 12, 60, client)))) {
+      return new Response("Too many requests. Try again shortly.", { status: 429, headers: { "Retry-After": "60" } });
+    }
+  } catch {
+    console.error("[chat] Shared rate limit is unavailable");
+    return fallback();
+  }
+
   const client = new GoogleGenAI({ apiKey, httpOptions: { retryOptions: { attempts: 1 } } });
   const abort = new AbortController();
   const deadline = AbortSignal.timeout(TOTAL_REPLY_MS);

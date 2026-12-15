@@ -262,7 +262,12 @@ async function initializeRecruitmentStorage() {
         attempts integer NOT NULL,
         expires_at timestamptz NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS recruitment_rate_limits_expiry ON recruitment_rate_limits (expires_at)
+      CREATE INDEX IF NOT EXISTS recruitment_rate_limits_expiry ON recruitment_rate_limits (expires_at);
+      -- Hosts like Supabase expose public tables over an HTTP API; RLS with no policies blocks it, and the owning app role bypasses RLS.
+      ALTER TABLE recruitment_state ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE recruitment_resumes ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE recruitment_sessions ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE recruitment_rate_limits ENABLE ROW LEVEL SECURITY
     `);
     const state = await client.query("SELECT 1 FROM recruitment_state WHERE id = 1");
     if (!state.rowCount) {

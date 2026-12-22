@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import ChatPet from "@/components/site/ChatPet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getBasicChatReply } from "@/lib/chat-help";
@@ -85,16 +86,18 @@ export default function ChatWidget() {
 
   return (
     <>
-      <Button
+      <button
+        type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="fixed bottom-5 right-5 z-50 rounded-full shadow-lg"
+        aria-label="AI assistant"
+        className="fixed bottom-4 right-4 z-50 cursor-pointer rounded-3xl outline-none transition-transform hover:-translate-y-1 focus-visible:ring-[3px] focus-visible:ring-ring motion-reduce:transition-none"
       >
-        {open ? "Close" : "Ask AI"}
-      </Button>
+        <ChatPet />
+      </button>
 
       {open && (
-        <div className="fixed bottom-20 right-5 z-50 flex h-[28rem] w-80 flex-col rounded-2xl border bg-background text-foreground shadow-xl">
+        <div className="fixed bottom-28 right-5 z-50 flex h-[28rem] max-h-[calc(100dvh-8rem)] w-80 flex-col rounded-2xl border bg-background text-foreground shadow-xl">
           <div className="flex-1 space-y-2 overflow-y-auto p-3 text-sm">
             <div className="max-w-[85%] whitespace-pre-wrap rounded-xl bg-muted px-3 py-2">
               Hi! Ask me about our services or your project idea.

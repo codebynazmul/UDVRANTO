@@ -1,12 +1,13 @@
 import { ApiError, GoogleGenAI, ThinkingLevel, type Content } from "@google/genai";
-import { getBasicChatReply } from "@/lib/chat-help";
+import { getBasicChatReply, getInstantReply } from "@/lib/chat-help";
 import { consumeRequestLimit, trustedClientIdentifier } from "@/lib/recruitment-store";
 import { readBoundedBody, RequestBodyTooLarge } from "@/lib/request-body";
 
 const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 const FALLBACK_MODEL = "gemini-3.1-flash-lite";
-const FIRST_REPLY_MS = 5_000;
-const TOTAL_REPLY_MS = 18_000;
+const FIRST_REPLY_MS = 10_000;
+// Keep below the 24s limit in ChatWidget.
+const TOTAL_REPLY_MS = 22_000;
 
 const SYSTEM_PROMPT = `You are the assistant for UDVRANTO, a product-engineering studio in Dhaka, Bangladesh.
 Services: web apps (Next.js/React), mobile apps (React Native/Flutter), AI & ML, cloud & DevOps, UI/UX design, QA & security.
@@ -102,6 +103,9 @@ export async function POST(request: Request) {
   }));
   const question = recent[recent.length - 1].content.slice(0, 2000);
   const fallback = () => new Response(getBasicChatReply(question), { headers: responseHeaders });
+
+  const instantReply = getInstantReply(question);
+  if (instantReply) return new Response(instantReply, { headers: responseHeaders });
 
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return fallback();

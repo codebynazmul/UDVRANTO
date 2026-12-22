@@ -9,6 +9,7 @@
     "start": "next start -p 3000 -H 0.0.0.0",
     "lint": "eslint .",
     "check:types": "next typegen && tsc --noEmit",
+    "test:chat": "node --test scripts/chat-help.test.mjs",
     "test:recruitment": "node --test scripts/recruitment.test.mjs"
   },
   "dependencies": {

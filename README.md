@@ -77,6 +77,9 @@ connection as the shared request limiter. If Gemini or the limiter is
 unavailable, the widget can still show basic help about services and contacting
 the studio.
 
+Greetings and a few common questions get fixed replies from `src/lib/chat-help.ts`
+without a Gemini call. Run `npm run test:chat` after changing them.
+
 If live chat requests return `cf-mitigated: challenge`, look up the matching
 request in Cloudflare Security Events. An interstitial challenge returns HTML
 where the widget expects a text stream. For browser API traffic that needs a

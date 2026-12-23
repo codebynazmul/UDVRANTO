@@ -35,7 +35,20 @@ export const APPS: AppItem[] = [
     icon: "/assets/aistudio/4k-aesthetic-walls-logo.jpg",
     screenshots: [],
     category: "Personalization",
-    features: [],
+    features: [
+      {
+        title: "Curated 4K wallpapers",
+        text: "Explore Ultra HD 4K and AMOLED aesthetic wallpapers in All and Premium collections.",
+      },
+      {
+        title: "Full-screen preview and one-tap apply",
+        text: "Preview wallpapers and apply them to the home screen, lock screen, or both.",
+      },
+      {
+        title: "Offline favorites",
+        text: "Save favorite wallpapers for offline access.",
+      },
+    ],
     platform: "Android",
     privacyUrl: `${PRIVACY_BASE_URL}/4k-aesthetic-walls`,
   },

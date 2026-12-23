@@ -30,12 +30,25 @@ export const APPS: AppItem[] = [
     tagline: "Free high-quality 4K aesthetic wallpapers for Android.",
     description:
       "4K Aesthetic Walls is a free Android wallpaper app built by UDVRANTO, featuring high-quality 4K aesthetic wallpapers. Personalize your home screen and lock screen with crisp artwork crafted for modern Android displays.",
-    status: "coming-soon",
-    playStoreUrl: null,
+    status: "live",
+    playStoreUrl: "https://play.google.com/store/apps/details?id=com.aistudio.aestheticwalls.vpxkqm",
     icon: "/assets/aistudio/4k-aesthetic-walls-logo.jpg",
     screenshots: [],
     category: "Personalization",
-    features: [],
+    features: [
+      {
+        title: "Curated 4K wallpapers",
+        text: "Explore Ultra HD 4K and AMOLED aesthetic wallpapers in All and Premium collections.",
+      },
+      {
+        title: "Full-screen preview and one-tap apply",
+        text: "Preview wallpapers and apply them to the home screen, lock screen, or both.",
+      },
+      {
+        title: "Offline favorites",
+        text: "Save favorite wallpapers for offline access.",
+      },
+    ],
     platform: "Android",
     privacyUrl: `${PRIVACY_BASE_URL}/4k-aesthetic-walls`,
   },
